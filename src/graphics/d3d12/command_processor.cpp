@@ -2561,14 +2561,22 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
   // 2_10_10_10). Under Hor+ the image is stretched to the window, so the HUD
   // is squeezed by the same scale to keep its proportions (NP-4.4).
   const double hud_squeeze = REXCVAR_GET(fh1_hud_squeeze);
-  if (hud_squeeze > 1.0 &&
-      draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control)) {
+  const bool hud_squeeze_draw =
+      hud_squeeze > 1.0 &&
+      draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control);
+  if (hud_squeeze_draw) {
     viewport_info.ndc_scale[0] = float(viewport_info.ndc_scale[0] / hud_squeeze);
     viewport_info.ndc_offset[0] = float(viewport_info.ndc_offset[0] / hud_squeeze);
   }
 
   draw_util::Scissor scissor;
   draw_util::GetScissor(regs, scissor);
+  // A control's own viewport (narrower than the target) is squeezed about its centre: its
+  // scissor too.
+  float control_left, control_right;
+  if (hud_squeeze_draw && draw_util::GetHudControlViewportX(regs, control_left, control_right)) {
+    draw_util::SqueezeHudControlScissorX(scissor, control_left, control_right, hud_squeeze);
+  }
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
   scissor.extent[0] *= draw_resolution_scale_x;

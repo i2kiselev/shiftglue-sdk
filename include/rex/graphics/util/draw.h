@@ -10,6 +10,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <utility>
@@ -302,6 +303,43 @@ struct Scissor {
   uint32_t extent[2];
 };
 void GetScissor(const RegisterFile& regs, Scissor& scissor_out, bool clamp_to_surface_pitch = true);
+
+// fh1_hud_squeeze for a HUD draw into a viewport narrower than its render target (a UI control's
+// own viewport, like FM4's race minimap): the x span of the guest viewport in guest pixels, with
+// clipping on (only then does the viewport bound the draw).
+inline bool GetHudControlViewportX(const RegisterFile& regs, float& left, float& right) {
+  const auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
+  if (regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable || !vte.vport_x_scale_ena ||
+      !vte.vport_x_offset_ena) {
+    return false;
+  }
+  const float half = std::abs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XSCALE));
+  float centre = regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_XOFFSET);
+  if (regs.Get<reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
+    centre += float(regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_x_offset);
+  }
+  if (2.0f * half >= float(regs.Get<reg::RB_SURFACE_INFO>().surface_pitch)) return false;
+  left = centre - half;
+  right = centre + half;
+  return true;
+}
+
+// The draw is squeezed about its viewport's centre, so the scissor is too, or the parts of the
+// control the game clipped away show beside it. In guest pixels, before resolution scaling.
+inline void SqueezeHudControlScissorX(Scissor& scissor, float viewport_left, float viewport_right,
+                                      double squeeze) {
+  const float left = std::max(float(scissor.offset[0]), viewport_left);
+  const float right =
+      std::min(float(scissor.offset[0]) + float(scissor.extent[0]), viewport_right);
+  const float centre = 0.5f * (viewport_left + viewport_right);
+  const float inverse = float(1.0 / squeeze);
+  const auto squeezed_left =
+      int32_t(std::max(std::floor(centre + (left - centre) * inverse), 0.0f));
+  const auto squeezed_right =
+      std::max(int32_t(std::ceil(centre + (right - centre) * inverse)), squeezed_left);
+  scissor.offset[0] = uint32_t(squeezed_left);
+  scissor.extent[0] = uint32_t(squeezed_right - squeezed_left);
+}
 
 // Emits one process-wide snapshot of the input and register state for the first
 // resolve rejected by GetResolveInfo. Observation-only M3 diagnostic.

@@ -7439,7 +7439,11 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
               draw_util::DoesCoverageDependOnAlpha(regs.Get<reg::RB_COLORCONTROL>())));
 
   // Update dynamic graphics pipeline state.
-  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control);
+  UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
+                     hud_squeeze > 1.0 && draw_util::IsHudSqueezeDraw(regs, normalized_color_mask,
+                                                                      normalized_depth_control)
+                         ? hud_squeeze
+                         : 1.0);
 
   auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
 
@@ -10229,7 +10233,8 @@ void VulkanCommandProcessor::DestroySwapFxaaSourceImage() {
 
 void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& viewport_info,
                                                 bool primitive_polygonal,
-                                                reg::RB_DEPTHCONTROL normalized_depth_control) {
+                                                reg::RB_DEPTHCONTROL normalized_depth_control,
+                                                double hud_squeeze) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -10278,6 +10283,10 @@ void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& v
   // Scissor.
   draw_util::Scissor scissor;
   draw_util::GetScissor(regs, scissor);
+  float control_left, control_right;
+  if (hud_squeeze > 1.0 && draw_util::GetHudControlViewportX(regs, control_left, control_right)) {
+    draw_util::SqueezeHudControlScissorX(scissor, control_left, control_right, hud_squeeze);
+  }
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
   scissor.extent[0] *= draw_resolution_scale_x;
