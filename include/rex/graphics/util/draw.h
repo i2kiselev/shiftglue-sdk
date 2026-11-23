@@ -108,6 +108,22 @@ extern const int8_t kD3D10StandardSamplePositions4x[4][2];
 
 reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const RegisterFile& regs);
 
+// fh1_hud_squeeze: whether a draw belongs to the HUD in the front buffer, which keeps 16:9
+// proportions under Hor+. Its colour goes through the 2_10_10_10_AS_10_10_10_10 view (the tonemap
+// writes the scene through 2_10_10_10); a UI text's stencil clip rectangle writes no colour and
+// tests no depth, through either view.
+inline bool IsHudSqueezeDraw(const RegisterFile& regs, uint32_t normalized_color_mask,
+                             reg::RB_DEPTHCONTROL normalized_depth_control) {
+  const xenos::ColorRenderTargetFormat format =
+      regs.Get<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO).color_format;
+  if (normalized_color_mask) {
+    return format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10;
+  }
+  return normalized_depth_control.stencil_enable && !normalized_depth_control.z_enable &&
+         (format == xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10 ||
+          format == xenos::ColorRenderTargetFormat::k_2_10_10_10);
+}
+
 // Direct3D 9 and Xenos constant polygon offset is an absolute floating-point
 // value.
 // It's possibly treated just as an absolute offset by the Xenos too - the

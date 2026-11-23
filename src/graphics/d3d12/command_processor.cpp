@@ -2561,9 +2561,8 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
   // 2_10_10_10). Under Hor+ the image is stretched to the window, so the HUD
   // is squeezed by the same scale to keep its proportions (NP-4.4).
   const double hud_squeeze = REXCVAR_GET(fh1_hud_squeeze);
-  if (hud_squeeze > 1.0 && normalized_color_mask &&
-      regs.Get<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO).color_format ==
-          xenos::ColorRenderTargetFormat::k_2_10_10_10_AS_10_10_10_10) {
+  if (hud_squeeze > 1.0 &&
+      draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control)) {
     viewport_info.ndc_scale[0] = float(viewport_info.ndc_scale[0] / hud_squeeze);
     viewport_info.ndc_offset[0] = float(viewport_info.ndc_offset[0] / hud_squeeze);
   }

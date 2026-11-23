@@ -59,6 +59,7 @@ add_executable(unit_tests
     graphics/shared_memory_subpage_test.cpp
     graphics/fh1_edram_resolve_test.cpp
     graphics/fm4_resolve_plan_test.cpp
+    graphics/hud_squeeze_test.cpp
     graphics/fm4_scaled_resolve_test.cpp
     graphics/fm4_resolve_readbacks_test.cpp
     graphics/fm4_camera_cut_test.cpp
