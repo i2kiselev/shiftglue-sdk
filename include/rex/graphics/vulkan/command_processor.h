@@ -888,7 +888,8 @@ class VulkanCommandProcessor : public CommandProcessor {
                             VkImageLayout src_layout);
 
   void UpdateDynamicState(const draw_util::ViewportInfo& viewport_info, bool primitive_polygonal,
-                          reg::RB_DEPTHCONTROL normalized_depth_control, double hud_squeeze);
+                          reg::RB_DEPTHCONTROL normalized_depth_control, double hud_squeeze,
+                          double hud_squeeze_y);
   void UpdateSystemConstantValues(
       bool primitive_polygonal,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
@@ -1657,6 +1658,7 @@ class VulkanCommandProcessor : public CommandProcessor {
     uint32_t color_mask = 0;
     uint32_t resolution_scale = 0;
     double hud_squeeze = 0.0;
+    double hud_squeeze_y = 0.0;
     double hud_scale = 0.0;
     draw_util::ViewportInfo info;
   };
@@ -1700,6 +1702,7 @@ class VulkanCommandProcessor : public CommandProcessor {
     uint32_t dma_size = 0;
     uint32_t resolution_scale = 0;
     double hud_squeeze = 0.0;
+    double hud_squeeze_y = 0.0;
     double hud_scale = 0.0;
     bool major_mode_explicit = false;
     bool object_slot = false;
@@ -1734,6 +1737,7 @@ class VulkanCommandProcessor : public CommandProcessor {
     // change between frames.
     uint32_t resolution_scale = 0;
     double hud_squeeze = 0.0;
+    double hud_squeeze_y = 0.0;
     double hud_scale = 0.0;
     bool object_motion = false;
     uint32_t wrap_seam_generation = 0;
@@ -1826,6 +1830,7 @@ class VulkanCommandProcessor : public CommandProcessor {
     const draw_util::ViewportInfo* viewport;
     uint32_t resolution_scale;
     double hud_squeeze;
+    double hud_squeeze_y;
     double hud_scale;
     bool object_slot;
     uint32_t reactive;

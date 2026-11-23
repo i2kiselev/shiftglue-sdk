@@ -324,21 +324,50 @@ inline bool GetHudControlViewportX(const RegisterFile& regs, float& left, float&
   return true;
 }
 
+// fh1_hud_squeeze_y: the y span of the control viewport GetHudControlViewportX found, in guest
+// pixels (a flipped viewport gives the same span).
+inline bool GetHudControlViewportY(const RegisterFile& regs, float& top, float& bottom) {
+  float left = 0.0f, right = 0.0f;
+  const auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
+  if (!GetHudControlViewportX(regs, left, right) || !vte.vport_y_scale_ena ||
+      !vte.vport_y_offset_ena) {
+    return false;
+  }
+  const float half = std::abs(regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YSCALE));
+  float centre = regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_YOFFSET);
+  if (regs.Get<reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
+    centre += float(regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_y_offset);
+  }
+  top = centre - half;
+  bottom = centre + half;
+  return true;
+}
+
 // The draw is squeezed about its viewport's centre, so the scissor is too, or the parts of the
 // control the game clipped away show beside it. In guest pixels, before resolution scaling.
+inline void SqueezeHudControlScissor(Scissor& scissor, int axis, float viewport_begin,
+                                     float viewport_end, double squeeze) {
+  const float begin = std::max(float(scissor.offset[axis]), viewport_begin);
+  const float end =
+      std::min(float(scissor.offset[axis]) + float(scissor.extent[axis]), viewport_end);
+  const float centre = 0.5f * (viewport_begin + viewport_end);
+  const float inverse = float(1.0 / squeeze);
+  const auto squeezed_begin =
+      int32_t(std::max(std::floor(centre + (begin - centre) * inverse), 0.0f));
+  const auto squeezed_end =
+      std::max(int32_t(std::ceil(centre + (end - centre) * inverse)), squeezed_begin);
+  scissor.offset[axis] = uint32_t(squeezed_begin);
+  scissor.extent[axis] = uint32_t(squeezed_end - squeezed_begin);
+}
+
 inline void SqueezeHudControlScissorX(Scissor& scissor, float viewport_left, float viewport_right,
                                       double squeeze) {
-  const float left = std::max(float(scissor.offset[0]), viewport_left);
-  const float right =
-      std::min(float(scissor.offset[0]) + float(scissor.extent[0]), viewport_right);
-  const float centre = 0.5f * (viewport_left + viewport_right);
-  const float inverse = float(1.0 / squeeze);
-  const auto squeezed_left =
-      int32_t(std::max(std::floor(centre + (left - centre) * inverse), 0.0f));
-  const auto squeezed_right =
-      std::max(int32_t(std::ceil(centre + (right - centre) * inverse)), squeezed_left);
-  scissor.offset[0] = uint32_t(squeezed_left);
-  scissor.extent[0] = uint32_t(squeezed_right - squeezed_left);
+  SqueezeHudControlScissor(scissor, 0, viewport_left, viewport_right, squeeze);
+}
+
+inline void SqueezeHudControlScissorY(Scissor& scissor, float viewport_top, float viewport_bottom,
+                                      double squeeze) {
+  SqueezeHudControlScissor(scissor, 1, viewport_top, viewport_bottom, squeeze);
 }
 
 // Emits one process-wide snapshot of the input and register state for the first

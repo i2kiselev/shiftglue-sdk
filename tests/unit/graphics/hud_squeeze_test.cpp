@@ -8,6 +8,7 @@
  *              See LICENSE file in the project root for full license text.
  */
 #include <bit>
+#include <cmath>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -40,6 +41,19 @@ RegisterFile Control(float x, float width, bool clip = true) {
   regs.values[XE_GPU_REG_PA_CL_CLIP_CNTL] = clip_cntl.value;
   regs.values[XE_GPU_REG_PA_CL_VPORT_XSCALE] = std::bit_cast<uint32_t>(0.5f * width);
   regs.values[XE_GPU_REG_PA_CL_VPORT_XOFFSET] = std::bit_cast<uint32_t>(x + 0.5f * width);
+  return regs;
+}
+
+// Control() with the viewport's y span top .. top + height; a negative height flips its y scale.
+RegisterFile ControlY(float top, float height) {
+  RegisterFile regs = Control(27, 193);
+  reg::PA_CL_VTE_CNTL vte = regs.Get<reg::PA_CL_VTE_CNTL>();
+  vte.vport_y_scale_ena = 1;
+  vte.vport_y_offset_ena = 1;
+  regs.values[XE_GPU_REG_PA_CL_VTE_CNTL] = vte.value;
+  regs.values[XE_GPU_REG_PA_CL_VPORT_YSCALE] = std::bit_cast<uint32_t>(0.5f * height);
+  regs.values[XE_GPU_REG_PA_CL_VPORT_YOFFSET] =
+      std::bit_cast<uint32_t>(top + 0.5f * std::abs(height));
   return regs;
 }
 
@@ -101,4 +115,33 @@ TEST_CASE("A HUD control's scissor is squeezed about its viewport's centre", "[h
   const draw_util::Scissor wide = SqueezedScissor(27, 193, 0, 1280);
   CHECK(wide.offset[0] == 75);
   CHECK(wide.extent[0] == 97);
+}
+
+TEST_CASE("A HUD control's scissor squeezes about its viewport vertically", "[hud_squeeze]") {
+  float top = 0, bottom = 0;
+  REQUIRE(draw_util::GetHudControlViewportY(ControlY(100, 200), top, bottom));
+  CHECK(top == 100.0f);
+  CHECK(bottom == 300.0f);
+  draw_util::Scissor scissor{{0, 120}, {100, 160}};
+  draw_util::SqueezeHudControlScissorY(scissor, top, bottom, 1.25);
+  // About 200: 120..280 becomes 136..264.
+  CHECK(scissor.offset[1] == 136);
+  CHECK(scissor.extent[1] == 128);
+  CHECK(scissor.offset[0] == 0);
+  CHECK(scissor.extent[0] == 100);
+}
+
+TEST_CASE("A flipped viewport has the same y span", "[hud_squeeze]") {
+  float top = 0, bottom = 0;
+  REQUIRE(draw_util::GetHudControlViewportY(ControlY(100, -200), top, bottom));
+  CHECK(top == 100.0f);
+  CHECK(bottom == 300.0f);
+}
+
+TEST_CASE("No y span without a control viewport", "[hud_squeeze]") {
+  RegisterFile regs = ControlY(100, 200);
+  regs.values[XE_GPU_REG_PA_CL_VPORT_XSCALE] = std::bit_cast<uint32_t>(640.0f);
+  regs.values[XE_GPU_REG_PA_CL_VPORT_XOFFSET] = std::bit_cast<uint32_t>(640.0f);
+  float top = 0, bottom = 0;
+  CHECK_FALSE(draw_util::GetHudControlViewportY(regs, top, bottom));
 }

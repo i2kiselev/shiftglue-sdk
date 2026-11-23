@@ -19,6 +19,7 @@
 REXCVAR_DECLARE(int32_t, gpu_d3d_program);
 REXCVAR_DECLARE(bool, gpu_draw_cost_model);
 REXCVAR_DECLARE(double, fh1_hud_squeeze);
+REXCVAR_DECLARE(double, fh1_hud_squeeze_y);
 REXCVAR_DECLARE(double, fh1_hud_scale);
 REXCVAR_DECLARE(double, fh1_hud_safe_zone);
 REXCVAR_DECLARE(bool, fh1_hud_scale_suspended);
@@ -82,12 +83,14 @@ void VulkanCommandProcessor::DrawProgramResolve() {
   const uint32_t resolution_scale = texture_cache_->draw_resolution_scale_x() |
                                     texture_cache_->draw_resolution_scale_y() << 16;
   const double hud_squeeze = REXCVAR_GET(fh1_hud_squeeze);
+  const double hud_squeeze_y = REXCVAR_GET(fh1_hud_squeeze_y);
   const double hud_scale =
       REXCVAR_GET(fh1_hud_scale_suspended)
           ? 1.0
           : REXCVAR_GET(fh1_hud_scale) * (1.0 - 2.0 * REXCVAR_GET(fh1_hud_safe_zone));
   const bool object_motion = fh1_native_executor_ && fh1_native_executor_->ObjectMotionEnabled();
   if (program->resolution_scale != resolution_scale || program->hud_squeeze != hud_squeeze ||
+      program->hud_squeeze_y != hud_squeeze_y ||
       program->hud_scale != hud_scale || program->object_motion != object_motion ||
       program->wrap_seam_generation != wrap_seam_generation()) {
     if (!program->draws.empty()) {
@@ -99,6 +102,7 @@ void VulkanCommandProcessor::DrawProgramResolve() {
     }
     program->resolution_scale = resolution_scale;
     program->hud_squeeze = hud_squeeze;
+    program->hud_squeeze_y = hud_squeeze_y;
     program->hud_scale = hud_scale;
     program->object_motion = object_motion;
     program->wrap_seam_generation = wrap_seam_generation();
@@ -203,6 +207,7 @@ void VulkanCommandProcessor::DrawProgramRecord(ProgramDraw& d, bool recordable, 
   d.dma_size = o.indexed ? regs.values[XE_GPU_REG_VGT_DMA_SIZE] : 0;
   d.resolution_scale = o.resolution_scale;
   d.hud_squeeze = o.hud_squeeze;
+  d.hud_squeeze_y = o.hud_squeeze_y;
   d.hud_scale = o.hud_scale;
   d.major_mode_explicit = o.major_mode_explicit;
   d.object_slot = o.object_slot;

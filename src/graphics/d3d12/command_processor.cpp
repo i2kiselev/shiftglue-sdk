@@ -52,6 +52,12 @@ REXCVAR_DEFINE_DOUBLE(fh1_hud_squeeze, 1.0, "GPU/D3D12",
                       "aspect scale keeps the HUD 16:9 when the image is stretched wider")
     .range(1.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(fh1_hud_squeeze_y, 1.0, "GPU/D3D12",
+                      "Vertical squeeze of FH1's HUD around the screen center, as "
+                      "fh1_hud_squeeze: keeps the HUD 16:9 when the image is stretched taller "
+                      "(Vert+)")
+    .range(1.0, 4.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_INT32(fh1_draw_log_frame, 0, "GPU/D3D12",
                      "Diagnostics: log every draw of this frame (targets, VTE control, blend, "
                      "textures) and its resolves")
@@ -2561,12 +2567,15 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
   // 2_10_10_10). Under Hor+ the image is stretched to the window, so the HUD
   // is squeezed by the same scale to keep its proportions (NP-4.4).
   const double hud_squeeze = REXCVAR_GET(fh1_hud_squeeze);
+  const double hud_squeeze_y = REXCVAR_GET(fh1_hud_squeeze_y);
   const bool hud_squeeze_draw =
-      hud_squeeze > 1.0 &&
+      (hud_squeeze > 1.0 || hud_squeeze_y > 1.0) &&
       draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control);
   if (hud_squeeze_draw) {
     viewport_info.ndc_scale[0] = float(viewport_info.ndc_scale[0] / hud_squeeze);
     viewport_info.ndc_offset[0] = float(viewport_info.ndc_offset[0] / hud_squeeze);
+    viewport_info.ndc_scale[1] = float(viewport_info.ndc_scale[1] / hud_squeeze_y);
+    viewport_info.ndc_offset[1] = float(viewport_info.ndc_offset[1] / hud_squeeze_y);
   }
 
   draw_util::Scissor scissor;
@@ -2574,8 +2583,14 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
   // A control's own viewport (narrower than the target) is squeezed about its centre: its
   // scissor too.
   float control_left, control_right;
-  if (hud_squeeze_draw && draw_util::GetHudControlViewportX(regs, control_left, control_right)) {
+  if (hud_squeeze_draw && hud_squeeze > 1.0 &&
+      draw_util::GetHudControlViewportX(regs, control_left, control_right)) {
     draw_util::SqueezeHudControlScissorX(scissor, control_left, control_right, hud_squeeze);
+  }
+  float control_top, control_bottom;
+  if (hud_squeeze_draw && hud_squeeze_y > 1.0 &&
+      draw_util::GetHudControlViewportY(regs, control_top, control_bottom)) {
+    draw_util::SqueezeHudControlScissorY(scissor, control_top, control_bottom, hud_squeeze_y);
   }
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;

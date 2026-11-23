@@ -247,9 +247,15 @@ REXCVAR_DECLARE(bool, gpu_template_stats);
 REXCVAR_DECLARE(bool, spirv_specialize_texture_signs);
 #if REX_HAS_D3D12
 REXCVAR_DECLARE(double, fh1_hud_squeeze);
+REXCVAR_DECLARE(double, fh1_hud_squeeze_y);
 #else
 REXCVAR_DEFINE_DOUBLE(fh1_hud_squeeze, 1.0, "GPU",
                       "Horizontal squeeze of FH1's HUD around the screen center (the Hor+ "
+                      "aspect scale)")
+    .range(1.0, 4.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_DOUBLE(fh1_hud_squeeze_y, 1.0, "GPU",
+                      "Vertical squeeze of FH1's HUD around the screen center (the Vert+ "
                       "aspect scale)")
     .range(1.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -7367,6 +7373,8 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
   // interlocks case completely - apply the viewport and the scissor offset
   // directly to pixel address and to things like ps_param_gen.
   const double hud_squeeze = REXCVAR_GET(fh1_hud_squeeze);
+  const double hud_squeeze_y = REXCVAR_GET(fh1_hud_squeeze_y);
+  const bool hud_squeeze_on = hud_squeeze > 1.0 || hud_squeeze_y > 1.0;
   // The HUD scale and safe zone shrink or grow the HUD around the centre,
   // only for HUD draws over this frame's scene (fh1_native_executor).
   const double hud_scale = hud_scale_now();
@@ -7382,7 +7390,8 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
         viewport_memo.depth_control == normalized_depth_control.value &&
         viewport_memo.color_mask == normalized_color_mask &&
         viewport_memo.resolution_scale == viewport_resolution_scale &&
-        viewport_memo.hud_squeeze == hud_squeeze && viewport_memo.hud_scale == hud_scale) {
+        viewport_memo.hud_squeeze == hud_squeeze &&
+        viewport_memo.hud_squeeze_y == hud_squeeze_y && viewport_memo.hud_scale == hud_scale) {
       viewport_info = viewport_memo.info;
     } else {
       draw_util::GetHostViewportInfo(
@@ -7393,10 +7402,12 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
           host_render_targets_used, pixel_shader && pixel_shader->writes_depth(), viewport_info);
       // FH1's HUD under Hor+, as on D3D12 (fh1_hud_squeeze): its draws into the
       // front buffer keep 16:9 proportions.
-      if (hud_squeeze > 1.0 &&
+      if (hud_squeeze_on &&
           draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control)) {
         viewport_info.ndc_scale[0] = float(viewport_info.ndc_scale[0] / hud_squeeze);
         viewport_info.ndc_offset[0] = float(viewport_info.ndc_offset[0] / hud_squeeze);
+        viewport_info.ndc_scale[1] = float(viewport_info.ndc_scale[1] / hud_squeeze_y);
+        viewport_info.ndc_offset[1] = float(viewport_info.ndc_offset[1] / hud_squeeze_y);
       }
       if (hud_scale != 1.0) {
         for (uint32_t i = 0; i < 2; ++i) {
@@ -7410,6 +7421,7 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
       viewport_memo.color_mask = normalized_color_mask;
       viewport_memo.resolution_scale = viewport_resolution_scale;
       viewport_memo.hud_squeeze = hud_squeeze;
+      viewport_memo.hud_squeeze_y = hud_squeeze_y;
       viewport_memo.hud_scale = hud_scale;
       viewport_memo.info = viewport_info;
     }
@@ -7439,11 +7451,11 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
               draw_util::DoesCoverageDependOnAlpha(regs.Get<reg::RB_COLORCONTROL>())));
 
   // Update dynamic graphics pipeline state.
+  const bool hud_squeeze_draw =
+      hud_squeeze_on &&
+      draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control);
   UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
-                     hud_squeeze > 1.0 && draw_util::IsHudSqueezeDraw(regs, normalized_color_mask,
-                                                                      normalized_depth_control)
-                         ? hud_squeeze
-                         : 1.0);
+                     hud_squeeze_draw ? hud_squeeze : 1.0, hud_squeeze_draw ? hud_squeeze_y : 1.0);
 
   auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
 
@@ -7797,7 +7809,7 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
                                          vertex_shader_translation, pixel_shader_translation,
                                          pipeline_render_pass_key.key, pipeline_handle,
                                          &program_viewport, viewport_resolution_scale,
-                                         hud_squeeze, hud_scale,
+                                         hud_squeeze, hud_squeeze_y, hud_scale,
                                          pixel_shader_modification.pixel.object_slot_output != 0,
                                          (pixel_shader_modification.pixel.reactive_output
                                               ? Fh1NativeExecutor::kReactiveAlpha
@@ -10234,7 +10246,7 @@ void VulkanCommandProcessor::DestroySwapFxaaSourceImage() {
 void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& viewport_info,
                                                 bool primitive_polygonal,
                                                 reg::RB_DEPTHCONTROL normalized_depth_control,
-                                                double hud_squeeze) {
+                                                double hud_squeeze, double hud_squeeze_y) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -10286,6 +10298,10 @@ void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& v
   float control_left, control_right;
   if (hud_squeeze > 1.0 && draw_util::GetHudControlViewportX(regs, control_left, control_right)) {
     draw_util::SqueezeHudControlScissorX(scissor, control_left, control_right, hud_squeeze);
+  }
+  float control_top, control_bottom;
+  if (hud_squeeze_y > 1.0 && draw_util::GetHudControlViewportY(regs, control_top, control_bottom)) {
+    draw_util::SqueezeHudControlScissorY(scissor, control_top, control_bottom, hud_squeeze_y);
   }
   scissor.offset[0] *= draw_resolution_scale_x;
   scissor.offset[1] *= draw_resolution_scale_y;
