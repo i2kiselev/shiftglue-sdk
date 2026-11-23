@@ -24,6 +24,7 @@
 #include <rex/platform.h>
 #include <rex/system/gpu_plugin.h>
 #include <rex/thread.h>
+#include <rex/ui/present_aspect.h>
 #include <rex/ui/presenter.h>
 #include <rex/ui/upscaler.h>
 #include <rex/ui/window.h>
@@ -44,6 +45,13 @@ REXCVAR_DEFINE_BOOL(pinyon_shift_fh1_source_presentation, false, "Pinyon Shift",
 
 REXCVAR_DEFINE_BOOL(present_letterbox, true, "UI/Presenter",
                     "Enable letterboxing for non-native aspect ratios");
+
+REXCVAR_DEFINE_DOUBLE(present_source_aspect, 0.0, "UI/Presenter",
+                      "Aspect ratio the guest frame is fitted to the window by (0 = the guest "
+                      "video mode's): a game rendering a wider or taller view into its frame "
+                      "sets it")
+    .range(0.0, 8.0)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DEFINE_INT32(present_safe_area_x, 90, "UI/Presenter",
                      "Horizontal safe area percentage (0-100)")
@@ -913,9 +921,12 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
   // Final output location and dimensions.
   // All host location calculations are DPI-independent, conceptually depending
   // only on the aspect ratios, not the absolute values.
+  uint32_t aspect_x, aspect_y;
+  ResolvePresentAspect(properties.display_aspect_ratio_x, properties.display_aspect_ratio_y,
+                       REXCVAR_GET(present_source_aspect), aspect_x, aspect_y);
   uint32_t output_width, output_height;
-  if (uint64_t(surface_width_in_paint_connection_) * properties.display_aspect_ratio_y >
-      uint64_t(surface_height_in_paint_connection_) * properties.display_aspect_ratio_x) {
+  if (uint64_t(surface_width_in_paint_connection_) * aspect_y >
+      uint64_t(surface_height_in_paint_connection_) * aspect_x) {
     // The window is wider that the source - crop along Y to preserve the aspect
     // ratio while stretching throughout the entire surface's width, then limit
     // the Y cropping via letterboxing or stretching along X.
@@ -928,9 +939,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
     }
     // Scale the desired width by the H:W aspect ratio (inverse of W:H) to get
     // the height.
-    output_height =
-        rescale_unsigned(surface_width_in_paint_connection_, properties.display_aspect_ratio_y,
-                         properties.display_aspect_ratio_x);
+    output_height = rescale_unsigned(surface_width_in_paint_connection_, aspect_y, aspect_x);
     bool letterbox = false;
     if (output_height * present_safe_area > surface_height_in_paint_connection_ * 100) {
       // Don't crop out more than the safe area margin - letterbox or stretch.
@@ -938,9 +947,8 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
       letterbox = true;
     }
     if (letterbox && REXCVAR_GET(present_letterbox)) {
-      output_width = rescale_unsigned(surface_height_in_paint_connection_ * 100,
-                                      properties.display_aspect_ratio_x,
-                                      properties.display_aspect_ratio_y * present_safe_area);
+      output_width = rescale_unsigned(surface_height_in_paint_connection_ * 100, aspect_x,
+                                      aspect_y * present_safe_area);
       // output_width might have been rounded up already by rescale_unsigned, so
       // rounding down in this division.
       flow.output_x = (int32_t(surface_width_in_paint_connection_) - int32_t(output_width)) / 2;
@@ -963,9 +971,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
       present_safe_area = 100;
     }
     // Scale the desired height by the W:H aspect ratio to get the width.
-    output_width =
-        rescale_unsigned(surface_height_in_paint_connection_, properties.display_aspect_ratio_x,
-                         properties.display_aspect_ratio_y);
+    output_width = rescale_unsigned(surface_height_in_paint_connection_, aspect_x, aspect_y);
     bool letterbox = false;
     if (output_width * present_safe_area > surface_width_in_paint_connection_ * 100) {
       // Don't crop out more than the safe area margin - letterbox or stretch.
@@ -973,9 +979,8 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
       letterbox = true;
     }
     if (letterbox && REXCVAR_GET(present_letterbox)) {
-      output_height = rescale_unsigned(surface_width_in_paint_connection_ * 100,
-                                       properties.display_aspect_ratio_y,
-                                       properties.display_aspect_ratio_x * present_safe_area);
+      output_height = rescale_unsigned(surface_width_in_paint_connection_ * 100, aspect_y,
+                                       aspect_x * present_safe_area);
       // output_height might have been rounded up already by rescale_unsigned,
       // so rounding down in this division.
       flow.output_y = (int32_t(surface_height_in_paint_connection_) - int32_t(output_height)) / 2;
