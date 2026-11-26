@@ -377,6 +377,38 @@ inline void SqueezeHudControlScissorX(Scissor& scissor, float viewport_left, flo
   SqueezeHudControlScissor(scissor, 0, viewport_left, viewport_right, squeeze);
 }
 
+inline bool IsFm4ManufacturerCarouselViewport(float left, float right, uint32_t pitch) {
+  return pitch == 1280 && left == 115.0f && right == 1279.0f;
+}
+
+inline void ReframeFm4ManufacturerCarouselViewportX(ViewportInfo& viewport, uint32_t resolution_scale,
+                                                   double squeeze) {
+  const uint32_t full_extent = 1280 * resolution_scale;
+  const float extent = float(viewport.xy_extent[0]);
+  const float centre_delta = float(viewport.xy_offset[0]) + 0.5f * (extent - float(full_extent));
+  viewport.ndc_offset[0] = (viewport.ndc_offset[0] * extent + float(2.0 * centre_delta / squeeze)) /
+                           float(full_extent);
+  viewport.ndc_scale[0] *= extent / float(full_extent);
+  viewport.xy_offset[0] = 0;
+  viewport.xy_extent[0] = full_extent;
+}
+
+inline bool ExpandFm4ManufacturerCarouselScissor(Scissor& scissor, float left, float right,
+                                                 uint32_t pitch, double squeeze) {
+  if (!IsFm4ManufacturerCarouselViewport(left, right, pitch) || scissor.offset[0] > 115 ||
+      scissor.offset[0] + scissor.extent[0] < 1279) return false;
+  const auto begin = uint32_t(std::ceil(left / squeeze));
+  const auto end = uint32_t(std::floor(pitch - (pitch - right) / squeeze));
+  scissor.offset[0] = begin;
+  scissor.extent[0] = end - begin;
+  return true;
+}
+
+void PlaceHudControlScissorX(const RegisterFile& regs, Scissor& scissor,
+                            float viewport_left, float viewport_right, double squeeze);
+void PlaceFm4ManufacturerCarouselViewportX(const RegisterFile& regs, ViewportInfo& viewport,
+                                          uint32_t resolution_scale, double squeeze);
+
 inline void SqueezeHudControlScissorY(Scissor& scissor, float viewport_top, float viewport_bottom,
                                       double squeeze) {
   SqueezeHudControlScissor(scissor, 1, viewport_top, viewport_bottom, squeeze);

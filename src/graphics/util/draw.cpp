@@ -42,7 +42,29 @@ REXCVAR_DEFINE_BOOL(resolve_resolution_scale_fill_half_pixel_offset, true, "GPU"
 //     "is necessary for certain games to display the scene graphics).",
 //     "GPU");
 
+REXCVAR_DEFINE_BOOL(fm4_manufacturer_carousel_wide, false, "GPU",
+                    "Preserve the screen-edge insets of the FM4 manufacturer carousel under Hor+")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
 namespace rex::graphics::draw_util {
+
+void PlaceHudControlScissorX(const RegisterFile& regs, Scissor& scissor,
+                            float viewport_left, float viewport_right, double squeeze) {
+  if (REXCVAR_GET(fm4_manufacturer_carousel_wide) &&
+      ExpandFm4ManufacturerCarouselScissor(scissor, viewport_left, viewport_right,
+                                          regs.Get<reg::RB_SURFACE_INFO>().surface_pitch, squeeze)) return;
+  SqueezeHudControlScissorX(scissor, viewport_left, viewport_right, squeeze);
+}
+
+void PlaceFm4ManufacturerCarouselViewportX(const RegisterFile& regs, ViewportInfo& viewport,
+                                          uint32_t resolution_scale, double squeeze) {
+  if (squeeze <= 1.0 || !REXCVAR_GET(fm4_manufacturer_carousel_wide)) return;
+  float left, right;
+  if (GetHudControlViewportX(regs, left, right) &&
+      IsFm4ManufacturerCarouselViewport(left, right, regs.Get<reg::RB_SURFACE_INFO>().surface_pitch)) {
+    ReframeFm4ManufacturerCarouselViewportX(viewport, resolution_scale, squeeze);
+  }
+}
 
 void LogResolveFailureState(const RegisterFile& regs, const memory::Memory& memory) {
   static std::atomic_flag logged = ATOMIC_FLAG_INIT;

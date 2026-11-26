@@ -7453,6 +7453,9 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
   const bool hud_squeeze_draw =
       hud_squeeze_on &&
       draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control);
+  if (hud_squeeze_draw) {
+    draw_util::PlaceFm4ManufacturerCarouselViewportX(regs, viewport_info, draw_resolution_scale_x, hud_squeeze);
+  }
   UpdateDynamicState(viewport_info, primitive_polygonal, normalized_depth_control,
                      hud_squeeze_draw ? hud_squeeze : 1.0, hud_squeeze_draw ? hud_squeeze_y : 1.0);
 
@@ -10296,7 +10299,7 @@ void VulkanCommandProcessor::UpdateDynamicState(const draw_util::ViewportInfo& v
   draw_util::GetScissor(regs, scissor);
   float control_left, control_right;
   if (hud_squeeze > 1.0 && draw_util::GetHudControlViewportX(regs, control_left, control_right)) {
-    draw_util::SqueezeHudControlScissorX(scissor, control_left, control_right, hud_squeeze);
+    draw_util::PlaceHudControlScissorX(regs, scissor, control_left, control_right, hud_squeeze);
   }
   float control_top, control_bottom;
   if (hud_squeeze_y > 1.0 && draw_util::GetHudControlViewportY(regs, control_top, control_bottom)) {

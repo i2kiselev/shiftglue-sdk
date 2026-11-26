@@ -2575,6 +2575,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
     viewport_info.ndc_scale[0] = float(viewport_info.ndc_scale[0] / hud_squeeze);
     viewport_info.ndc_offset[0] = float(viewport_info.ndc_offset[0] / hud_squeeze);
     draw_util::SqueezeHudViewportY(regs, viewport_info, hud_squeeze_y);
+    draw_util::PlaceFm4ManufacturerCarouselViewportX(regs, viewport_info, draw_resolution_scale_x, hud_squeeze);
   }
 
   draw_util::Scissor scissor;
@@ -2584,7 +2585,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
   float control_left, control_right;
   if (hud_squeeze_draw && hud_squeeze > 1.0 &&
       draw_util::GetHudControlViewportX(regs, control_left, control_right)) {
-    draw_util::SqueezeHudControlScissorX(scissor, control_left, control_right, hud_squeeze);
+    draw_util::PlaceHudControlScissorX(regs, scissor, control_left, control_right, hud_squeeze);
   }
   float control_top, control_bottom;
   if (hud_squeeze_draw && hud_squeeze_y > 1.0 &&

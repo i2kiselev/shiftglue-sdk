@@ -118,6 +118,40 @@ TEST_CASE("A HUD control's scissor is squeezed about its viewport's centre", "[h
   CHECK(wide.extent[0] == 97);
 }
 
+TEST_CASE("The wide manufacturer carousel clip retains its 115-pixel left inset", "[hud_squeeze]") {
+  draw_util::Scissor wide{{115, 256}, {1164, 256}};
+  CHECK(draw_util::ExpandFm4ManufacturerCarouselScissor(wide, 115, 1279, 1280, 2.0));
+  CHECK(wide.offset[0] == 58);
+  CHECK(wide.extent[0] == 1221);
+  CHECK(wide.offset[1] == 256);
+  CHECK(wide.extent[1] == 256);
+  draw_util::Scissor minimap{{27, 0}, {193, 100}};
+  CHECK_FALSE(draw_util::ExpandFm4ManufacturerCarouselScissor(minimap, 27, 220, 1280, 2.0));
+  CHECK(minimap.offset[0] == 27);
+  CHECK(minimap.extent[0] == 193);
+  draw_util::Scissor subclip{{200, 256}, {800, 256}};
+  CHECK_FALSE(draw_util::ExpandFm4ManufacturerCarouselScissor(subclip, 115, 1279, 1280, 2.0));
+  CHECK(subclip.extent[0] == 800);
+}
+
+TEST_CASE("The wide carousel aligns with the full-canvas selection without resizing cells", "[hud_squeeze]") {
+  for (const uint32_t resolution_scale : {1u, 2u}) {
+    draw_util::ViewportInfo viewport{};
+    viewport.xy_offset[0] = 115 * resolution_scale;
+    viewport.xy_extent[0] = 1164 * resolution_scale;
+    viewport.ndc_scale[0] = 0.5f;
+    draw_util::ReframeFm4ManufacturerCarouselViewportX(viewport, resolution_scale, 2.0);
+    CHECK(viewport.xy_offset[0] == 0);
+    CHECK(viewport.xy_extent[0] == 1280 * resolution_scale);
+    const auto pixel = [&](float position) {
+      const float ndc = viewport.ndc_scale[0] * position + viewport.ndc_offset[0];
+      return float(viewport.xy_extent[0]) * (ndc + 1.0f) * 0.5f / float(resolution_scale);
+    };
+    CHECK(pixel(0.0f) == Catch::Approx(668.5f));
+    CHECK(pixel(0.5f) - pixel(-0.5f) == Catch::Approx(291.0f));
+  }
+}
+
 TEST_CASE("A HUD control's scissor squeezes about its viewport vertically", "[hud_squeeze]") {
   float top = 0, bottom = 0;
   REQUIRE(draw_util::GetHudControlViewportY(ControlY(100, 200), top, bottom));
