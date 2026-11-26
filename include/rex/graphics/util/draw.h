@@ -296,6 +296,18 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
                          bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
                          ViewportInfo& viewport_info_out);
 
+inline void SqueezeHudViewportY(const RegisterFile& regs, ViewportInfo& viewport, double squeeze) {
+  if (squeeze == 1.0) return;
+  viewport.ndc_scale[1] = float(viewport.ndc_scale[1] / squeeze);
+  const auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
+  // For a clipped guest viewport, the offset restores its center after host clipping. Squeezing
+  // that displacement changes the screen position in each MSAA tile, duplicating text lines.
+  if (regs.Get<reg::PA_CL_CLIP_CNTL>().clip_disable || !vte.vport_y_scale_ena ||
+      !vte.vport_y_offset_ena) {
+    viewport.ndc_offset[1] = float(viewport.ndc_offset[1] / squeeze);
+  }
+}
+
 struct Scissor {
   // Offset from render target UV = 0 to +UV.
   uint32_t offset[2];

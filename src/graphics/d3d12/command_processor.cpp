@@ -2574,8 +2574,7 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type, uint3
   if (hud_squeeze_draw) {
     viewport_info.ndc_scale[0] = float(viewport_info.ndc_scale[0] / hud_squeeze);
     viewport_info.ndc_offset[0] = float(viewport_info.ndc_offset[0] / hud_squeeze);
-    viewport_info.ndc_scale[1] = float(viewport_info.ndc_scale[1] / hud_squeeze_y);
-    viewport_info.ndc_offset[1] = float(viewport_info.ndc_offset[1] / hud_squeeze_y);
+    draw_util::SqueezeHudViewportY(regs, viewport_info, hud_squeeze_y);
   }
 
   draw_util::Scissor scissor;

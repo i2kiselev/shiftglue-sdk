@@ -7406,8 +7406,7 @@ bool VulkanCommandProcessor::IssueDrawImpl(xenos::PrimitiveType prim_type, uint3
           draw_util::IsHudSqueezeDraw(regs, normalized_color_mask, normalized_depth_control)) {
         viewport_info.ndc_scale[0] = float(viewport_info.ndc_scale[0] / hud_squeeze);
         viewport_info.ndc_offset[0] = float(viewport_info.ndc_offset[0] / hud_squeeze);
-        viewport_info.ndc_scale[1] = float(viewport_info.ndc_scale[1] / hud_squeeze_y);
-        viewport_info.ndc_offset[1] = float(viewport_info.ndc_offset[1] / hud_squeeze_y);
+        draw_util::SqueezeHudViewportY(regs, viewport_info, hud_squeeze_y);
       }
       if (hud_scale != 1.0) {
         for (uint32_t i = 0; i < 2; ++i) {

@@ -10,6 +10,7 @@
 #include <bit>
 #include <cmath>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <rex/graphics/register_file.h>
@@ -136,6 +137,30 @@ TEST_CASE("A flipped viewport has the same y span", "[hud_squeeze]") {
   REQUIRE(draw_util::GetHudControlViewportY(ControlY(100, -200), top, bottom));
   CHECK(top == 100.0f);
   CHECK(bottom == 300.0f);
+}
+
+TEST_CASE("Vert+ gives the same text position in every clipped tile", "[hud_squeeze]") {
+  const auto screen_row = [](int32_t tile_top, uint32_t resolution_scale) {
+    RegisterFile regs = ControlY(0.0f, -720.0f);
+    reg::PA_SU_SC_MODE_CNTL mode{};
+    mode.vtx_window_offset_enable = 1;
+    regs.values[XE_GPU_REG_PA_SU_SC_MODE_CNTL] = mode.value;
+    reg::PA_SC_WINDOW_OFFSET offset{};
+    offset.window_y_offset = -tile_top;
+    regs.values[XE_GPU_REG_PA_SC_WINDOW_OFFSET] = offset.value;
+    draw_util::ViewportInfo viewport{};
+    draw_util::GetHostViewportInfo(regs, resolution_scale, resolution_scale, false, 16384, 16384,
+                                  true, Depth(false, false), false, false, false, viewport);
+    draw_util::SqueezeHudViewportY(regs, viewport, 1.0 / 0.9);
+    const float ndc_y = viewport.ndc_scale[1] / 3.0f + viewport.ndc_offset[1];
+    return float(tile_top) + (float(viewport.xy_offset[1]) +
+                             float(viewport.xy_extent[1]) * (ndc_y + 1.0f) * 0.5f) /
+                                 float(resolution_scale);
+  };
+  for (uint32_t scale : {1u, 2u}) {
+    CHECK(screen_row(256, scale) == Catch::Approx(screen_row(0, scale)).margin(0.001f));
+    CHECK(screen_row(512, scale) == Catch::Approx(screen_row(0, scale)).margin(0.001f));
+  }
 }
 
 TEST_CASE("No y span without a control viewport", "[hud_squeeze]") {
