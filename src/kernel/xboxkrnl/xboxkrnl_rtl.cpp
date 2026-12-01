@@ -1,3 +1,4 @@
+#include <cstdlib>
 #include <rex/cs_scheduler.h>
 /**
  ******************************************************************************
@@ -456,6 +457,22 @@ void RtlEnterCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t cur_thread) {
   cs->recursion_count = 1;
 }
 
+// RE: REX_WATCH_CS=<guest address, hex> logs every enter, try-enter and leave of that one critical section, with
+// the caller, the thread and the owner it found (who holds a lock another thread keeps failing to take).
+static uint32_t WatchedCriticalSection() {
+  static const uint32_t watched = [] {
+    const char* v = std::getenv("REX_WATCH_CS");
+    return v ? uint32_t(std::strtoul(v, nullptr, 16)) : 0u;
+  }();
+  return watched;
+}
+static void WatchCriticalSection(uint32_t cs, const char* what, uint32_t lr, uint32_t thread, uint32_t owner,
+                                 int result = -1) {
+  static std::atomic<int> count{0};
+  if (cs != WatchedCriticalSection() || count++ > 400) return;
+  REXKRNL_INFO("CS_WATCH {:08X} {} lr={:08X} thread={:08X} owner={:08X} result={}", cs, what, lr, thread, owner, result);
+}
+
 uint32_t RtlTryEnterCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t thread) {
   if (session_probe::Enabled()) {
     const auto key = SessionCriticalKey(cs);
@@ -492,6 +509,8 @@ uint32_t RtlTryEnterCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t thread)
 }
 
 void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
+  if (WatchedCriticalSection() && cs.guest_address() == WatchedCriticalSection())
+    WatchCriticalSection(cs.guest_address(), "leave", 0, 0, cs->owning_thread);
   assert_true(cs->owning_thread == XThread::GetCurrentThread()->guest_object());
 
   // Drop recursion count - if it isn't zero we still have the lock.
@@ -692,6 +711,10 @@ extern "C" REX_FUNC(__imp__RtlEnterCriticalSection) {
   // GuestPtr adds the 0xE0000000 view's host offset (Apple silicon), as
   // RtlLeaveCriticalSection's translated pointer does: critical sections in
   // physical memory must be entered and left at the same host address.
+  if (WatchedCriticalSection() == ctx.r3.u32) {
+    auto* watched = rex::memory::GuestPtr<X_RTL_CRITICAL_SECTION*>(base, ctx.r3.u32);
+    WatchCriticalSection(ctx.r3.u32, "enter", ctx.lr, CriticalSectionThread(ctx, base), watched->owning_thread);
+  }
   RtlEnterCriticalSection(rex::memory::GuestPtr<X_RTL_CRITICAL_SECTION*>(base, ctx.r3.u32),
                           CriticalSectionThread(ctx, base));
 }
@@ -701,9 +724,14 @@ extern "C" REX_FUNC(__imp__RtlTryEnterCriticalSection) {
   rex::cs_scheduler::Kernel scheduled(reinterpret_cast<uintptr_t>(&__imp__RtlTryEnterCriticalSection));
   REX_TRACE_IMPORT_REACH(__imp__RtlTryEnterCriticalSection);
   using namespace rex::kernel::xboxkrnl;
+  const uint32_t try_cs = ctx.r3.u32, try_lr = uint32_t(ctx.lr);
+  const uint32_t try_owner = WatchedCriticalSection() == try_cs
+                                 ? uint32_t(rex::memory::GuestPtr<X_RTL_CRITICAL_SECTION*>(base, try_cs)->owning_thread)
+                                 : 0u;
   ctx.r3.u64 = RtlTryEnterCriticalSection(
       rex::memory::GuestPtr<X_RTL_CRITICAL_SECTION*>(base, ctx.r3.u32),
       CriticalSectionThread(ctx, base));
+  WatchCriticalSection(try_cs, "try", try_lr, CriticalSectionThread(ctx, base), try_owner, int(ctx.r3.u32));
 }
 static rex::ppc::detail::PPCFuncRegistrar _ppc_reg___imp__RtlTryEnterCriticalSection(
     "__imp__RtlTryEnterCriticalSection", &__imp__RtlTryEnterCriticalSection);
