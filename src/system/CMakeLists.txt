@@ -1,3 +1,12 @@
+# Monocypher 4.0.2 (CC0 / BSD 2-clause), for network play's race tunnel seal. The official release, checked against
+# monocypher.org's published SHA-512.
+include(FetchContent)
+FetchContent_Declare(rex_monocypher
+    URL https://monocypher.org/download/monocypher-4.0.2.tar.gz
+    URL_HASH SHA512=bf275d4c53ff94af6cdc723a4e002e9f080f4d1436c86c76bb37870b34807f1d7b32331d8ff8a1aeb369e946f3769021e03e63efac25b82efc5abf54dc084714
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(rex_monocypher)
+
 set(REXSYSTEM_SOURCES
     runtime.cpp
     embedded_metadata.cpp
@@ -21,6 +30,9 @@ set(REXSYSTEM_SOURCES
     xnotifylistener.cpp
     xenumerator.cpp
     xsocket.cpp
+    xnet_tunnel.cpp
+    xnet_upnp.cpp
+    ${rex_monocypher_SOURCE_DIR}/src/monocypher.c
     xsymboliclink.cpp
     xobject.cpp
     xmodule.cpp
@@ -52,6 +64,8 @@ set(REXSYSTEM_SOURCES
     xex_module.cpp
 )
 
+# Monocypher builds as C++, like everything here.
+set_source_files_properties(${rex_monocypher_SOURCE_DIR}/src/monocypher.c PROPERTIES LANGUAGE CXX)
 add_library(rexruntime SHARED ${REXSYSTEM_SOURCES})
 add_library(rex::runtime ALIAS rexruntime)
 add_library(rex::system ALIAS rexruntime)
@@ -89,6 +103,7 @@ target_include_directories(rexruntime PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_include_directories(rexruntime PRIVATE
+    ${rex_monocypher_SOURCE_DIR}/src
     ${REXGLUE_ROOT}/thirdparty
 )
 

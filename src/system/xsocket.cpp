@@ -14,6 +14,7 @@
 #include <rex/kernel/xam/module.h>
 #include <rex/platform.h>
 #include <rex/system/kernel_state.h>
+#include <rex/system/xnet_tunnel.h>
 #include <rex/system/xsocket.h>
 // #include <rex/system/xnet.h>
 
@@ -161,8 +162,33 @@ int XSocket::Recv(uint8_t* buf, uint32_t buf_len, uint32_t flags) {
   return recv(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags);
 }
 
+// The port this socket is bound to.
+static uint16_t LocalPort(uint64_t handle) {
+  sockaddr_in me{};
+  socklen_t size = sizeof(me);
+  getsockname(handle, reinterpret_cast<sockaddr*>(&me), &size);
+  return ntohs(me.sin_port);
+}
+
 int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_IN* from,
                       uint32_t* from_len) {
+  // Network play through the relay: what has come for this socket's port.
+  if (tunnel::Active()) {
+    uint32_t ip = 0;
+    uint16_t port = 0;
+    const int got = tunnel::Receive(LocalPort(native_handle_), buf, buf_len, &ip, &port);
+    if (got >= 0) {
+      if (from) {
+        from->sin_family = AF_INET;
+        from->sin_addr = ntohl(ip);
+        from->sin_port = port;
+        std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
+      }
+      if (from_len) *from_len = sizeof(sockaddr_in);
+      return got;
+    }
+  }
+
   // Pop from secure packets first
   // TODO(DrChat): Enable when I commit XNet
   /*
@@ -193,7 +219,7 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADD
   if (from) {
     from->sin_family = nfrom.sin_family;
     from->sin_addr = ntohl(nfrom.sin_addr.s_addr);  // BE <- BE
-    from->sin_port = nfrom.sin_port;
+    from->sin_port = ntohs(nfrom.sin_port);  // BE <- BE
     std::memset(from->x_sin_zero, 0, sizeof(from->x_sin_zero));
   }
 
@@ -221,11 +247,16 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, N_XSOCKADDR_
   }
   */
 
-  sockaddr_in nto;
+  if (tunnel::Active() && to) {
+    return tunnel::Send(LocalPort(native_handle_), htonl(uint32_t(to->sin_addr)), uint16_t(to->sin_port), buf, buf_len);
+  }
+
+  // to's fields read as host values (rex::be): the native address wants them in network order.
+  sockaddr_in nto{};
   if (to) {
-    nto.sin_addr.s_addr = to->sin_addr;
+    nto.sin_addr.s_addr = htonl(uint32_t(to->sin_addr));
     nto.sin_family = to->sin_family;
-    nto.sin_port = to->sin_port;
+    nto.sin_port = htons(uint16_t(to->sin_port));
   }
 
   return sendto(native_handle_, reinterpret_cast<char*>(buf), buf_len, flags,
