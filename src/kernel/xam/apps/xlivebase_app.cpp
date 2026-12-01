@@ -11,6 +11,7 @@
 
 #include <rex/kernel/xam/apps/xlivebase_app.h>
 #include <rex/logging.h>
+#include <fmt/format.h>
 #include <rex/thread.h>
 
 namespace rex {
@@ -66,12 +67,25 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message, uint32_t buffer_pt
           buffer_ptr, buffer_length);
       return X_E_FAIL;
     }
+    case 0x0005800E: {
+      // XUserMuteListQuery: asked whenever a player joins or leaves a session (voice). Failing it made Forza
+      // Motorsport 4 ask again every frame and hang the lobby (leave, rejoin) and the post-race screen. Nobody
+      // is on a mute list here.
+      REXKRNL_DEBUG("XUserMuteListQuery({:08X}, {:08X})", buffer_ptr, buffer_length);
+      return X_E_SUCCESS;
+    }
     case 0x00058046: {
       // Required to be successful for 4D530910 to detect signed-in profile
       // Doesn't seem to set anything in the given buffer, probably only takes
       // input
       REXKRNL_DEBUG("XLiveBaseUnk58046({:08X}, {:08X}) unimplemented", buffer_ptr, buffer_length);
       return X_E_SUCCESS;
+    }
+    case 0x0005000C: {
+      // XStringVerify (a title's text check against Xbox LIVE's language filter: club names, file descriptions):
+      // a LIVE service task; there is no filter service offline: it fails, and the title decides (FM4: fine)
+      REXKRNL_DEBUG("XStringVerify({:08X}, {:08X}): no LIVE filter offline", buffer_ptr, buffer_length);
+      return X_E_FAIL;
     }
     case 0x00058037: {
       REXKRNL_DEBUG("XPresenceInitialize({:08X}, {:08X})", buffer_ptr, buffer_length);

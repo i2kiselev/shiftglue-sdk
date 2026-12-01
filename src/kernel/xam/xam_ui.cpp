@@ -9,6 +9,9 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
+#include <cstring>
+
 #include <rex/logging.h>
 #include <rex/runtime.h>
 #include <rex/string.h>
@@ -19,8 +22,12 @@
 
 REXCVAR_DEFINE_BOOL(headless, false, "Kernel",
                     "Don't display any UI, using defaults for prompts as needed");
+REXCVAR_DEFINE_STRING(headless_keyboard_text, "", "Kernel",
+                      "Headless: the text a keyboard prompt with no default text gets (tests: a club or file name)");
 #include <rex/kernel/xam/private.h>
 #include <rex/kernel/xam/ui_provider.h>
+
+#include <mutex>
 #include <rex/hook.h>
 #include <rex/types.h>
 #include <rex/system/xtypes.h>
@@ -505,10 +512,18 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, mapped_wstring default_te
   if (REXCVAR_GET(headless)) {
     auto run = [default_text, buffer, buffer_length, buffer_size]() -> X_RESULT {
       // Redirect default_text back into the buffer.
-      if (!default_text) {
+      const std::string typed = REXCVAR_GET(headless_keyboard_text);
+      if ((!default_text || default_text.value().empty()) && !typed.empty()) {
+        rex::string::copy_and_swap_truncating(buffer, rex::string::to_utf16(typed), buffer_length);
+      } else if (!default_text) {
         std::memset(buffer, 0, buffer_size);
       } else {
-        rex::string::copy_and_swap_truncating(buffer, default_text.value(), buffer_length);
+        // default_text and buffer are both guest memory (big-endian): copied as they are (swapping them once
+        // more gave the title byte-swapped text, e.g. a save named "Forza" became "?????" and failed)
+        const std::u16string_view text = default_text.value();
+        const size_t count = std::min<size_t>(text.size(), buffer_length ? buffer_length - 1 : 0);
+        std::memcpy(buffer, text.data(), count * sizeof(char16_t));
+        if (buffer_length) buffer[count] = 0;
       }
       return X_ERROR_SUCCESS;
     };
@@ -649,6 +664,28 @@ u32 XamShowAchievementsUI_entry(u32 user_index, u32 unknown) {
 // system UI (XN_SYS_UI on, then off, and any overlapped completion) so a title
 // waiting on the store never hangs. Never grant or change a licence: owned
 // content comes only from the player's imported packages.
+namespace {
+std::mutex gamer_card_mutex_;
+GamerCardHandler gamer_card_handler_;
+}  // namespace
+
+void SetGamerCardHandler(GamerCardHandler handler) {
+  std::lock_guard lock(gamer_card_mutex_);
+  gamer_card_handler_ = std::move(handler);
+}
+
+u32 XamShowGamerCardUIForXUID_entry(u32 user_index, u64 xuid) {
+  GamerCardHandler handler;
+  {
+    std::lock_guard lock(gamer_card_mutex_);
+    handler = gamer_card_handler_;
+  }
+  REXKRNL_INFO("XamShowGamerCardUIForXUID(user {}, {:016X}){}", uint32_t(user_index), uint64_t(xuid),
+               handler ? "" : ": no gamer card here");
+  if (handler) handler(uint32_t(user_index), uint64_t(xuid));
+  return X_ERROR_SUCCESS;
+}
+
 u32 XamShowMarketplaceUIEx_entry(u32 user_index, u32 ui_type, u64 offer_id, u32 offer_type) {
   if (user_index >= 4) {
     return X_ERROR_INVALID_PARAMETER;
@@ -758,7 +795,7 @@ REX_EXPORT_STUB(__imp__XamShowFriendsUIp);
 REX_EXPORT_STUB(__imp__XamShowGameInviteUI);
 REX_EXPORT_STUB(__imp__XamShowGameVoiceChannelUI);
 REX_EXPORT_STUB(__imp__XamShowGamerCardUI);
-REX_EXPORT_STUB(__imp__XamShowGamerCardUIForXUID);
+REX_EXPORT(__imp__XamShowGamerCardUIForXUID, rex::kernel::xam::XamShowGamerCardUIForXUID_entry)
 REX_EXPORT_STUB(__imp__XamShowGamerCardUIForXUIDp);
 REX_EXPORT_STUB(__imp__XamShowGamesUI);
 REX_EXPORT_STUB(__imp__XamShowGenericOnlineAppUI);

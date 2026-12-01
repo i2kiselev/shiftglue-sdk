@@ -9,8 +9,16 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
+#include <array>
+#include <vector>
+#include <cstring>
+#include <random>
+
 #include <rex/kernel/xam/apps/xgi_app.h>
+#include <rex/cvar.h>
 #include <rex/logging.h>
+#include <rex/system/xnet_tunnel.h>
 #include <rex/thread.h>
 
 namespace rex {
@@ -18,6 +26,14 @@ namespace kernel {
 namespace xam {
 using namespace rex::system;
 using namespace rex::system::xam;
+void FillHostSessionInfo(uint8_t* info);  // xam_net.cpp (online)
+void SetHostedSession(const uint8_t* info, uint32_t open_public, uint32_t open_private);
+std::vector<std::vector<uint8_t>> SearchLobbies(size_t max_results);
+void NoteSessionContext(uint32_t id, uint32_t value);
+void NoteSessionProperty(uint32_t id, const uint8_t* value, uint32_t size);
+REXCVAR_DECLARE(bool, xnet_trace);
+REXCVAR_DECLARE(bool, xnet_online);
+
 namespace apps {
 using namespace rex::system;
 
@@ -29,6 +45,9 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length) {
   // NOTE: buffer_length may be zero or valid.
   auto buffer = memory_->TranslateVirtual(buffer_ptr);
+  if (REXCVAR_GET(xnet_trace)) {
+    REXKRNL_INFO("XNET XGI message {:08X} (buffer {:08X}, {} bytes)", message, buffer_ptr, buffer_length);
+  }
   switch (message) {
     case 0x000B0006: {
       assert_true(!buffer_length || buffer_length == 24);
@@ -40,6 +59,7 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       uint32_t user_index = memory::load_and_swap<uint32_t>(buffer + 0);
       uint32_t context_id = memory::load_and_swap<uint32_t>(buffer + 16);
       uint32_t context_value = memory::load_and_swap<uint32_t>(buffer + 20);
+      NoteSessionContext(context_id, context_value);
       REXKRNL_DEBUG("XGIUserSetContextEx({:08X}, {:08X}, {:08X})", user_index, context_id,
                     context_value);
       return X_E_SUCCESS;
@@ -51,6 +71,8 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       uint32_t value_ptr = memory::load_and_swap<uint32_t>(buffer + 24);
       REXKRNL_DEBUG("XGIUserSetPropertyEx({:08X}, {:08X}, {}, {:08X})", user_index, property_id,
                     value_size, value_ptr);
+      if (value_ptr) NoteSessionProperty(property_id, memory_->TranslateVirtual<uint8_t*>(value_ptr), value_size);
+      if (REXCVAR_GET(xnet_trace)) REXKRNL_INFO("XNET property {:08X} ({} bytes)", property_id, value_size);
       return X_E_SUCCESS;
     }
     case 0x000B0008: {
@@ -113,6 +135,22 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           "{:08X})",
           session_ptr, flags, num_slots_public, num_slots_private, user_xuid, session_info_ptr,
           nonce_ptr);
+      rex::system::tunnel::NoteSession(true);
+      // a host's session gets its XSESSION_INFO (XNKID 8, host XNADDR 36, XNKEY 16) and a nonce.
+      if (REXCVAR_GET(xnet_online)) {
+        static std::mt19937_64 random{std::random_device{}()};
+        uint8_t* const base = memory_->TranslateVirtual<uint8_t*>(0);
+        if (session_info_ptr) {
+          uint8_t* info = base + session_info_ptr;
+          if (flags & 0x1 /* XSESSION_CREATE_HOST */) {
+            FillHostSessionInfo(info);
+            SetHostedSession(info, num_slots_public, num_slots_private);
+          }
+        }
+        if (nonce_ptr) memory::store_and_swap<uint64_t>(base + nonce_ptr, random());
+      }
+      if (REXCVAR_GET(xnet_trace)) REXKRNL_INFO("XNET XGISessionCreate(flags {:#x}, public {}, private {}) -> info {:08X}", flags,
+                   num_slots_public, num_slots_private, session_info_ptr);
       return X_E_SUCCESS;
     }
     case 0x000B0011: {
@@ -123,6 +161,8 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       uint64_t session_nonce = memory::load_and_swap<uint64_t>(buffer + 8);
 
       REXKRNL_DEBUG("XGISessionDelete({:08X}, {:08X}, {:016X})", obj_ptr, flags, session_nonce);
+      SetHostedSession(nullptr, 0, 0);
+      rex::system::tunnel::NoteSession(false);
 
       return X_E_SUCCESS;
     }
@@ -138,6 +178,17 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       REXKRNL_DEBUG("{}({:08X}, {}, {}, {:08X}, {:08X})",
                     is_local ? "XGISessionJoinLocal" : "XGISessionJoinRemote", session_ptr,
                     user_count, xuid_array_ptr, user_index_array, private_slots_array);
+      return X_E_SUCCESS;
+    }
+    case 0x000B0013: {
+      // XSessionLeaveLocal / XSessionLeaveRemote (the same layout as the join above). Failing it left the game
+      // waiting for a player who had gone: the lobby froze when someone backed out or left and joined again.
+      assert_true(!buffer_length || buffer_length == 16 || buffer_length == 20);
+      uint32_t session_ptr = memory::load_and_swap<uint32_t>(buffer + 0);
+      uint32_t user_count = memory::load_and_swap<uint32_t>(buffer + 4);
+      uint32_t xuid_array_ptr = memory::load_and_swap<uint32_t>(buffer + 8);
+      REXKRNL_DEBUG("{}({:08X}, {})", xuid_array_ptr ? "XGISessionLeaveRemote" : "XGISessionLeaveLocal", session_ptr,
+                    user_count);
       return X_E_SUCCESS;
     }
     case 0x000B0014: {
@@ -213,7 +264,50 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       REXKRNL_DEBUG("XSessionSearchEx({}, {}, {}, {}, {}, {:08X}, {:08X}, {}, {:08X}, {})",
                     proc_index, user_index, num_results, num_props, num_ctx, props_ptr, ctx_ptr,
                     results_buffer_size, search_results_ptr, num_users);
-
+      // sessions the lobby beacon finds. XSESSION_SEARCHRESULT_HEADER {count, pResults}, then
+      // XSESSION_SEARCHRESULT (92 bytes: XSESSION_INFO 60, four slot counts, no properties or contexts).
+      if (REXCVAR_GET(xnet_online) && search_results_ptr) {
+        uint8_t* const base = memory_->TranslateVirtual<uint8_t*>(0);
+        // Each result's XUSER_CONTEXTs (8 bytes) and XUSER_PROPERTYs (24: id, XUSER_DATA {type, value at +16})
+        // follow the results, as long as they fit.
+        const size_t room = results_buffer_size > 8 ? (results_buffer_size - 8) / 92 : 0;
+        auto found = SearchLobbies(std::min<size_t>(room, num_results ? num_results : room));
+        const auto be16 = [](const uint8_t* at) { return uint16_t(at[0] << 8 | at[1]); };
+        const auto be32 = [](const uint8_t* at) { return uint32_t(at[0]) << 24 | at[1] << 16 | at[2] << 8 | at[3]; };
+        uint32_t extra = search_results_ptr + 8 + uint32_t(found.size()) * 92;
+        const uint32_t end = search_results_ptr + results_buffer_size;
+        std::memset(base + search_results_ptr, 0, 8 + found.size() * 92);
+        memory::store_and_swap<uint32_t>(base + search_results_ptr, uint32_t(found.size()));
+        memory::store_and_swap<uint32_t>(base + search_results_ptr + 4, found.empty() ? 0 : search_results_ptr + 8);
+        for (size_t i = 0; i < found.size(); ++i) {
+          const std::vector<uint8_t>& f = found[i];
+          uint8_t* result = base + search_results_ptr + 8 + i * 92;
+          std::memcpy(result, f.data(), 60);
+          std::memcpy(result + 60, f.data() + 60, 16);  // already big-endian
+          const uint16_t nc = f.size() >= 80 ? be16(f.data() + 76) : 0, np = f.size() >= 80 ? be16(f.data() + 78) : 0;
+          if (f.size() < 80u + nc * 8u + np * 16u) continue;
+          const uint32_t props_at = (extra + 7) & ~7u;
+          const uint32_t ctx_at = props_at + np * 24u;
+          if (ctx_at + nc * 8u > end) continue;
+          std::memset(base + props_at, 0, np * 24u + nc * 8u);
+          for (uint16_t p = 0; p < np; ++p) {
+            const uint8_t* src = f.data() + 80 + nc * 8 + p * 16;
+            uint8_t* dst = base + props_at + p * 24;
+            const uint32_t id = be32(src);
+            memory::store_and_swap<uint32_t>(dst, id);
+            dst[8] = uint8_t((id >> 28) & 0xF);  // XUSER_DATA type from the property id
+            std::memcpy(dst + 16, src + 8, std::min<uint32_t>(be32(src + 4), 8));
+          }
+          for (uint16_t c = 0; c < nc; ++c) std::memcpy(base + ctx_at + c * 8, f.data() + 80 + c * 8, 8);
+          memory::store_and_swap<uint32_t>(result + 76, np);
+          memory::store_and_swap<uint32_t>(result + 80, nc);
+          memory::store_and_swap<uint32_t>(result + 84, np ? props_at : 0);
+          memory::store_and_swap<uint32_t>(result + 88, nc ? ctx_at : 0);
+          extra = ctx_at + nc * 8u;
+          REXKRNL_INFO("XNET search result {}: {} properties, {} contexts", i, np, nc);
+        }
+        REXKRNL_INFO("XNET XSessionSearch -> {} sessions", found.size());
+      }
       return X_E_SUCCESS;
     }
     case 0x000B001D: {
@@ -329,7 +423,53 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
 
       REXKRNL_DEBUG("XUserReadStats({}, {}, {:08X}, {}, {:08X}, {}, {:08X})", title_id, xuids_count,
                     xuids_ptr, specs_count, specs_ptr, results_size, results_ptr);
-
+      // XUSER_STATS_READ_RESULTS laid out in the caller's buffer, every stat 0: a view per spec
+      // (XUSER_STATS_VIEW, 16 bytes), a row per player (XUSER_STATS_ROW, 48), a column per id asked for
+      // (XUSER_STATS_COLUMN, 24: wColumnId, XUSER_DATA {type INT32, 0}). Specs are XUSER_STATS_SPEC (136 bytes).
+      if (REXCVAR_GET(xnet_online) && results_ptr) {
+        uint8_t* const base = memory_->TranslateVirtual<uint8_t*>(0);
+        size_t need = 8;
+        for (uint32_t v = 0; v < specs_count; ++v) {
+          const uint32_t columns = memory::load_and_swap<uint32_t>(base + specs_ptr + v * 136 + 4);
+          need += 16 + size_t(xuids_count) * (48 + size_t(std::min(columns, 64u)) * 24);
+        }
+        if (need > results_size) {
+          REXKRNL_WARN("XNET XUserReadStats: {} bytes needed, {} given", need, results_size);
+          return X_ERROR_INSUFFICIENT_BUFFER;
+        }
+        std::memset(base + results_ptr, 0, need);
+        uint32_t views = results_ptr + 8;
+        uint32_t next = views + specs_count * 16;
+        memory::store_and_swap<uint32_t>(base + results_ptr, specs_count);
+        memory::store_and_swap<uint32_t>(base + results_ptr + 4, specs_count ? views : 0);
+        for (uint32_t v = 0; v < specs_count; ++v) {
+          const uint8_t* spec = base + specs_ptr + v * 136;
+          const uint32_t view_id = memory::load_and_swap<uint32_t>(spec);
+          const uint32_t columns = std::min(memory::load_and_swap<uint32_t>(spec + 4), 64u);
+          uint8_t* view = base + views + v * 16;
+          memory::store_and_swap<uint32_t>(view, view_id);
+          memory::store_and_swap<uint32_t>(view + 4, xuids_count);
+          memory::store_and_swap<uint32_t>(view + 8, xuids_count);
+          memory::store_and_swap<uint32_t>(view + 12, xuids_count ? next : 0);
+          const uint32_t rows = next;
+          next += xuids_count * 48;
+          for (uint32_t r = 0; r < xuids_count; ++r) {
+            uint8_t* row = base + rows + r * 48;
+            memory::store_and_swap<uint64_t>(row, memory::load_and_swap<uint64_t>(base + xuids_ptr + r * 8));
+            memory::store_and_swap<uint32_t>(row + 40, columns);
+            memory::store_and_swap<uint32_t>(row + 44, columns ? next : 0);
+            for (uint32_t c = 0; c < columns; ++c) {
+              uint8_t* column = base + next + c * 24;
+              memory::store_and_swap<uint16_t>(column, memory::load_and_swap<uint16_t>(spec + 8 + c * 2));
+              column[8] = 1;  // XUSER_DATA_TYPE_INT32, value 0
+            }
+            next += columns * 24;
+          }
+        }
+      }
+      if (REXCVAR_GET(xnet_trace)) {
+        REXKRNL_INFO("XNET XUserReadStats({} players, {} views) -> zeros", xuids_count, specs_count);
+      }
       return X_E_SUCCESS;
     }
     case 0x000B0025: {
