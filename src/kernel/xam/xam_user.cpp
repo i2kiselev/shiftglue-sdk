@@ -12,6 +12,9 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
+#include <cstdlib>
+#include <string>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -20,7 +23,11 @@
 
 #include <rex/cvar.h>
 #include <rex/kernel/xam/private.h>
+#include <rex/kernel/xam/online.h>
+#include <mutex>
+
 #include <rex/logging.h>
+#include <rex/kernel/xam/ui_provider.h>
 #include <rex/math.h>
 #include <rex/hook.h>
 #include <rex/types.h>
@@ -45,6 +52,29 @@ namespace xam {
 using namespace rex::system;
 using namespace rex::system::xam;
 
+// In network play each player needs an ID of their own. The title is told it from the first network key on: by then
+// it has loaded the save and checked it against the profile's ID, under which saves stay.
+REXCVAR_DECLARE(bool, xnet_online);
+REXCVAR_DECLARE(bool, xnet_trace);
+uint64_t OnlinePlayerId();  // xam_net.cpp
+std::atomic<bool> g_online_started{false};
+// Network play was turned off: if it comes back on, the title's next save check must still see the profile's ID.
+void ResetOnlineIdentity() { g_online_started = false; }
+// Network play went on or off while the title runs: it holds its own idea of the LIVE connection, and is told as a
+// console tells it (XN_LIVE_LINK_STATE_CHANGED, XN_LIVE_CONNECTIONCHANGED, XN_SYS_SIGNINCHANGED for player 1).
+void NotifyOnlineChanged(bool online) {
+  auto* const state = REX_KERNEL_STATE();
+  if (!state) return;
+  // XONLINE_S_LOGON_CONNECTION_ESTABLISHED, XONLINE_S_LOGON_DISCONNECTED
+  constexpr uint32_t kLogonConnected = 0x001A0000, kLogonDisconnected = 0x001A0001;
+  state->BroadcastNotification(0x02000003, online ? 1 : 0);
+  state->BroadcastNotification(0x02000001, online ? kLogonConnected : kLogonDisconnected);
+  state->BroadcastNotification(0x0000000A, 1);
+}
+static uint64_t ReportedXuid(uint64_t xuid) {
+  return REXCVAR_GET(xnet_online) && g_online_started.load() ? OnlinePlayerId() : xuid;
+}
+
 i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, mapped_u64 xuid_ptr) {
   assert_true(type_mask == 1 || type_mask == 2 || type_mask == 3 || type_mask == 4 ||
               type_mask == 7);
@@ -59,11 +89,11 @@ i32 XamUserGetXUID_entry(u32 user_index, u32 type_mask, mapped_u64 xuid_ptr) {
       auto type = user_profile->type() & type_mask;
       if (type & (2 | 4)) {
         // maybe online profile?
-        xuid = user_profile->xuid();
+        xuid = ReportedXuid(user_profile->xuid());
         result = X_E_SUCCESS;
       } else if (type & 1) {
         // maybe offline profile?
-        xuid = user_profile->xuid();
+        xuid = ReportedXuid(user_profile->xuid());
         result = X_E_SUCCESS;
       }
     }
@@ -81,7 +111,7 @@ REXCVAR_DEFINE_BOOL(xam_report_live_signin, false, "Kernel",
                     "Report the local profile as signed into Xbox LIVE (diagnostic)");
 
 static uint32_t ReportedSigninState(uint32_t state) {
-  return state && REXCVAR_GET(xam_report_live_signin) ? 2u : state;
+  return state && (REXCVAR_GET(xam_report_live_signin) || REXCVAR_GET(xnet_online)) ? 2u : state;
 }
 
 u32 XamUserGetSigninState_entry(u32 user_index) {
@@ -97,7 +127,7 @@ u32 XamUserGetSigninState_entry(u32 user_index) {
 
 typedef struct {
   rex::be<uint64_t> xuid;
-  rex::be<uint32_t> unk08;  // maybe zero?
+  rex::be<uint32_t> info_flags;  // XUSER_INFO_FLAG_LIVE_ENABLED (1)
   rex::be<uint32_t> signin_state;
   rex::be<uint32_t> unk10;  // ?
   rex::be<uint32_t> unk14;  // ?
@@ -116,7 +146,8 @@ i32 XamUserGetSigninInfo_entry(u32 user_index, u32 flags, ppc_ptr_t<X_USER_SIGNI
   }
 
   const auto& user_profile = REX_KERNEL_STATE()->user_profile();
-  info->xuid = user_profile->xuid();
+  info->xuid = ReportedXuid(user_profile->xuid());
+  info->info_flags = REXCVAR_GET(xnet_online) ? 1 : 0;
   info->signin_state = ReportedSigninState(user_profile->signin_state());
   rex::string::copy_truncating(info->name, user_profile->name(), rex::countof(info->name));
   return X_E_SUCCESS;
@@ -389,6 +420,15 @@ u32 XamUserWriteProfileSettings_entry(u32 title_id, u32 user_index, u32 setting_
   return X_ERROR_SUCCESS;
 }
 
+// The player's LIVE membership: Gold (6) with network play on (titles' online services were Gold features), else
+// none (0). The country: 103 (United States) until the console's country setting is wired.
+u32 XamUserGetMembershipTierFromXUID_entry(u64 xuid) {
+  const uint32_t tier = REXCVAR_GET(xnet_online) ? 6 : 0;
+  if (REXCVAR_GET(xnet_trace)) REXKRNL_INFO("XNET XamUserGetMembershipTierFromXUID({:016X}) -> {}", xuid, tier);
+  return tier;
+}
+u32 XamUserGetOnlineCountryFromXUID_entry(u64 xuid) { return 103; }
+
 u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, mapped_u32 out_value) {
   // checking all users?
   if (user_index != 0xFF) {
@@ -401,8 +441,8 @@ u32 XamUserCheckPrivilege_entry(u32 user_index, u32 mask, mapped_u32 out_value) 
     }
   }
 
-  // If we deny everything, games should hopefully not try to do stuff.
-  *out_value = 0;
+  // If we deny everything, games should hopefully not try to do stuff. With network play on, it is allowed.
+  *out_value = REXCVAR_GET(xnet_online) ? 1 : 0;
   return X_ERROR_SUCCESS;
 }
 
@@ -455,43 +495,46 @@ u32 XamUserGetMembershipTier_entry(u32 user_index) {
   return 6 /* 6 appears to be Gold */;
 }
 
-u32 XamUserAreUsersFriends_entry(u32 user_index, u32 unk1, u32 unk2, mapped_u32 out_value,
-                                 u32 overlapped_ptr) {
-  uint32_t are_friends = 0;
-  X_RESULT result;
+namespace {
+std::mutex friend_check_mutex_;
+FriendCheckHandler friend_check_handler_;
+}  // namespace
 
+void SetFriendCheckHandler(FriendCheckHandler handler) {
+  std::lock_guard lock(friend_check_mutex_);
+  friend_check_handler_ = std::move(handler);
+}
+
+u32 XamUserAreUsersFriends_entry(u32 user_index, mapped_u64 xuids, u32 count, mapped_u32 results,
+                                 u32 overlapped_ptr) {
+  // Which of these players are friends: the host's handler says (SetFriendCheckHandler); one BOOL each.
+  X_RESULT result = X_ERROR_SUCCESS;
   if (user_index >= 4) {
     result = X_ERROR_INVALID_PARAMETER;
-  } else {
-    if (user_index == 0) {
-      const auto& user_profile = REX_KERNEL_STATE()->user_profile();
-      if (user_profile->signin_state() == 0) {
-        result = X_ERROR_NOT_LOGGED_ON;
-      } else {
-        // No friends!
-        are_friends = 0;
-        result = X_ERROR_SUCCESS;
-      }
-    } else {
-      // Only support user 0.
-      result = X_ERROR_NO_SUCH_USER;  // if user is local -> X_ERROR_NOT_LOGGED_ON
-    }
+  } else if (user_index != 0) {
+    result = X_ERROR_NO_SUCH_USER;
+  } else if (REX_KERNEL_STATE()->user_profile()->signin_state() == 0) {
+    result = X_ERROR_NOT_LOGGED_ON;
   }
-
-  if (out_value) {
-    assert_true(!overlapped_ptr);
-    *out_value = result == X_ERROR_SUCCESS ? are_friends : 0;
-    return result;
-  } else if (overlapped_ptr) {
-    assert_true(!out_value);
-    REX_KERNEL_STATE()->CompleteOverlappedImmediateEx(
-        overlapped_ptr, result == X_ERROR_SUCCESS ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED,
-        X_HRESULT_FROM_WIN32(result), result == X_ERROR_SUCCESS ? are_friends : 0);
+  FriendCheckHandler handler;
+  {
+    std::lock_guard lock(friend_check_mutex_);
+    handler = friend_check_handler_;
+  }
+  uint32_t friends = 0;
+  for (uint32_t i = 0; i < count && i < 100; ++i) {
+    const uint64_t xuid = xuids ? uint64_t(xuids[i]) : 0;
+    const bool is_friend = result == X_ERROR_SUCCESS && handler && xuid && handler(xuid);
+    friends += is_friend;
+    if (results) results[i] = is_friend ? 1 : 0;
+  }
+  REXKRNL_INFO("XamUserAreUsersFriends(user {}, {} player{}): {} friend{}", uint32_t(user_index), uint32_t(count),
+               count == 1 ? "" : "s", friends, friends == 1 ? "" : "s");
+  if (overlapped_ptr) {
+    REX_KERNEL_STATE()->CompleteOverlappedImmediate(overlapped_ptr, result);
     return X_ERROR_IO_PENDING;
-  } else {
-    assert_always();
-    return X_ERROR_INVALID_PARAMETER;
   }
+  return result;
 }
 
 u32 XamShowSigninUI_entry(u32 unk, u32 unk_mask) {
@@ -822,8 +865,8 @@ REX_EXPORT_STUB(__imp__XamUserGetAgeGroup);
 REX_EXPORT_STUB(__imp__XamUserGetCachedUserFlags);
 REX_EXPORT_STUB(__imp__XamUserGetDeviceId);
 REX_EXPORT_STUB(__imp__XamUserGetIndexFromXUID);
-REX_EXPORT_STUB(__imp__XamUserGetMembershipTierFromXUID);
-REX_EXPORT_STUB(__imp__XamUserGetOnlineCountryFromXUID);
+REX_EXPORT(__imp__XamUserGetMembershipTierFromXUID, rex::kernel::xam::XamUserGetMembershipTierFromXUID_entry)
+REX_EXPORT(__imp__XamUserGetOnlineCountryFromXUID, rex::kernel::xam::XamUserGetOnlineCountryFromXUID_entry)
 REX_EXPORT_STUB(__imp__XamUserGetOnlineLanguageFromXUID);
 REX_EXPORT_STUB(__imp__XamUserGetOnlineXUIDFromOfflineXUID);
 REX_EXPORT_STUB(__imp__XamUserGetReportingInfo);

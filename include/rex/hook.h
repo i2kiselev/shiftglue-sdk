@@ -11,10 +11,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -89,6 +91,26 @@ inline void EmitStubReachabilitySummary() {
   }
   REXKRNL_INFO("SDK_STUB summary.end");
 }
+// Every call of the imports named in the environment variable REX_TRACE_IMPORT_CALLS ("XamEnumerate,XamUserGetName",
+// names without __imp__; empty: none), with the caller, up to 200 per import (RE: how far a title's code gets).
+inline void TraceImportCall(const char* name, uint32_t lr) {
+  static const std::string wanted = [] {
+    const char* v = std::getenv("REX_TRACE_IMPORT_CALLS");
+    return v ? "," + std::string(v) + "," : std::string();
+  }();
+  if (wanted.empty()) return;
+  const char* bare = std::strncmp(name, "__imp__", 7) == 0 ? name + 7 : name;
+  if (wanted.find("," + std::string(bare) + ",") == std::string::npos) return;
+  static std::mutex mutex;
+  static std::vector<std::pair<std::string, int>> counts;
+  {
+    std::lock_guard lock(mutex);
+    auto it = std::find_if(counts.begin(), counts.end(), [&](const auto& c) { return c.first == bare; });
+    if (it == counts.end()) it = counts.insert(counts.end(), {std::string(bare), 0});
+    if (++it->second > 200) return;
+  }
+  REXKRNL_INFO("TRACE_IMPORT {} lr={:08X}", bare, lr);
+}
 }  // namespace rex::diagnostics
 
 #define REX_TRACK_STUB_REACH(subroutine)                                         \
@@ -108,6 +130,7 @@ inline void EmitStubReachabilitySummary() {
       REXKRNL_INFO("M2_TRACE import.first name={} lr={:08X}", #subroutine,              \
                    static_cast<uint32_t>(ctx.lr));                                     \
     }                                                                                  \
+    rex::diagnostics::TraceImportCall(#subroutine, static_cast<uint32_t>(ctx.lr));     \
   } while (0)
 #else
 #define REX_TRACE_IMPORT_REACH(subroutine) ((void)0)

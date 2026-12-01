@@ -10,6 +10,7 @@
  */
 
 #include <rex/kernel/xam/private.h>
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
 #include <rex/types.h>
@@ -20,6 +21,8 @@
 namespace rex {
 namespace kernel {
 namespace xam {
+REXCVAR_DECLARE(bool, xnet_online);
+REXCVAR_DECLARE(bool, xnet_trace);
 using namespace rex::system;
 using namespace rex::system::xam;
 
@@ -32,7 +35,19 @@ uint32_t xeXamNotifyCreateListener(uint64_t mask, uint32_t is_system, uint32_t m
 
   auto listener = object_ref<XNotifyListener>(new XNotifyListener(REX_KERNEL_STATE()));
   listener->Initialize(mask, max_version);
+  // A console tells a new listener where things stand: with network play on, player 1 is signed in to LIVE and
+  // connected (a title's LIVE services client may only start on these; the broadcasts at sign-in time can come
+  // before it listens). The listener's mask still filters them.
+  if (REXCVAR_GET(xnet_online)) {
+    listener->EnqueueNotification(0x02000003, 1);           // XN_LIVE_LINK_STATE_CHANGED: up
+    listener->EnqueueNotification(0x02000001, 0x001A0000);  // XN_LIVE_CONNECTIONCHANGED: established
+    listener->EnqueueNotification(0x0000000A, 1);           // XN_SYS_SIGNINCHANGED: player 1
+  }
 
+  if (REXCVAR_GET(xnet_trace)) {
+    REXKRNL_INFO("XNET XamNotifyCreateListener(mask {:#x}) -> {:08X}, online {}", mask, listener->handle(),
+                 REXCVAR_GET(xnet_online));
+  }
   // Handle ref is incremented, so return that.
   uint32_t handle = listener->handle();
 
@@ -88,6 +103,9 @@ u32 XNotifyGetNext_entry(u32 handle, u32 match_id, mapped_u32 id_ptr, mapped_u32
     *param_ptr = dequeued ? param : 0;
   }
 
+  if (dequeued && REXCVAR_GET(xnet_trace)) {
+    REXKRNL_INFO("XNET XNotifyGetNext({:08X}) -> id={:#x}, param={:#x}", uint32_t(handle), id, param);
+  }
   if (dequeued) {
     REXKRNL_NOISY_DEBUG("XNotifyGetNext({:08X}, {:08X}) -> id={:#x}, param={}", uint32_t(handle),
                         uint32_t(match_id), id, param);

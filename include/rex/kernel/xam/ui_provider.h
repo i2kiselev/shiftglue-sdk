@@ -38,6 +38,17 @@ class XamUiProvider {
   virtual void ShowAchievements(std::function<void()> done) { done(); }
 };
 
+// A player's gamer card (XamShowGamerCardUIForXUID: a title's "VIEW GAMER CARD"): there is no Xbox guide, so the
+// host may answer it its own way (the call returns at once; the handler runs on the calling guest thread and must
+// not block). Without a handler the call does nothing.
+using GamerCardHandler = std::function<void(uint32_t user_index, uint64_t xuid)>;
+void SetGamerCardHandler(GamerCardHandler handler);
+
+// Whether a player is a friend (XamUserAreUsersFriends: a title checking players it knows of, e.g. to gift to): the
+// host's own friends list. Without a handler nobody is.
+using FriendCheckHandler = std::function<bool(uint64_t xuid)>;
+void SetFriendCheckHandler(FriendCheckHandler handler);
+
 // Installs the provider (nullptr restores the built-in dialogs). The caller
 // keeps it alive until it is replaced.
 void SetXamUiProvider(XamUiProvider* provider);
