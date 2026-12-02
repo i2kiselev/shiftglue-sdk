@@ -4312,7 +4312,7 @@ void VulkanCommandProcessor::IssueSwapImpl(uint32_t frontbuffer_ptr, uint32_t fr
       !REXCVAR_GET(scene_lut_path).empty() && REXCVAR_GET(scene_lut_strength) > 0;
   if (fh1_native_executor_) {
     hdr_active = ui::vulkan::GetHdrOutputState().active;
-    fh1_native_executor_->SetHudSnapshotEnabled(hdr_active || scene_fxaa || scene_lut ||
+    fh1_native_executor_->SetHudSnapshotEnabled(hdr_active || scene_fxaa || scene_lut,
                                                 hudless_wanted);
     hud_snapshot_view =
         fh1_native_executor_->TakeHudSnapshot(guest_output_width, guest_output_height);

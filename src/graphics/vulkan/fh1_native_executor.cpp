@@ -3496,6 +3496,7 @@ void Fh1NativeExecutor::OnSwap(uint64_t frame) {
   BeginInspection();
   hud_snapshot_ready_ = hud_snapshot_taken_;
   hud_snapshot_taken_ = false;
+  hud_snapshot_rows_ = 0;
   hud_scene_base_ = UINT32_MAX;
   camera_depth_rows_ready_ = camera_depth_rows_;
   camera_depth_rows_ = 0;
@@ -3550,6 +3551,12 @@ void Fh1NativeExecutor::MaybeSnapshotBeforeHud(const Fh1DrawInfo& draw) {
   if (color_info.color_format == xenos::ColorRenderTargetFormat::k_2_10_10_10) {
     // FH1 composites the scene into the front buffer last in this format.
     hud_scene_base_ = color_info.color_base;
+    if (hud_temporal_snapshot_) {
+      // A HUD control can have its own viewport. Take the band from the scene composite.
+      hud_scene_first_row_ = untile_height_ ? 0u : uint32_t(std::max(
+          0, -int32_t(register_file_.Get<reg::PA_SC_WINDOW_OFFSET>().window_y_offset))) * scale_;
+      hud_scene_end_row_ = uint32_t(register_file_.Get<reg::PA_SC_WINDOW_SCISSOR_BR>().br_y) * scale_;
+    }
     NoteCameraDraw(draw);
     return;
   }
@@ -3568,7 +3575,6 @@ void Fh1NativeExecutor::MaybeSnapshotBeforeHud(const Fh1DrawInfo& draw) {
   // Untiled, the scene depth is whole by the HUD.
   if (untile_height_) SnapshotCameraDepth(0);
   if (!hud_snapshot_enabled_ || hud_snapshot_taken_) return;
-  hud_snapshot_taken_ = true;
   const auto surface_info = register_file_.Get<reg::RB_SURFACE_INFO>();
   const uint32_t msaa = uint32_t(surface_info.msaa_samples);
   // The HUD's view shares the scene's surface.
@@ -3576,13 +3582,15 @@ void Fh1NativeExecutor::MaybeSnapshotBeforeHud(const Fh1DrawInfo& draw) {
                                               Fh1PitchTiles(surface_info.surface_pitch, msaa),
                                               msaa, color_info.color_format)
                                      .Pack());
-  if (!surface || surface->samples != 1) {
-    hud_snapshot_taken_ = false;
-    return;
-  }
+  if (!surface || (surface->samples != 1 && !hud_temporal_snapshot_)) return;
+  const bool bands = hud_temporal_snapshot_ && msaa && !untile_height_;
+  const uint32_t row = bands ? hud_scene_first_row_ : 0;
+  if (row != hud_snapshot_rows_) return;
   const uint32_t width = surface->width * scale_;
-  // The rows the image holds: on demand they may stop short of the period.
-  const uint32_t height = surface->image_height * scale_;
+  const uint32_t source_height = surface->image_height * scale_;
+  const uint32_t height = bands ? hud_snapshot_height_ : source_height;
+  const uint32_t end = bands ? std::min(height, hud_scene_end_row_) : height;
+  if (end <= row || end - row > source_height) return;
   const ui::vulkan::VulkanDevice* vulkan_device = command_processor_.GetVulkanDevice();
   const auto& dfn = vulkan_device->functions();
   const VkDevice device = vulkan_device->device();
@@ -3590,6 +3598,8 @@ void Fh1NativeExecutor::MaybeSnapshotBeforeHud(const Fh1DrawInfo& draw) {
   if (hud_snapshot_.image != VK_NULL_HANDLE &&
       (hud_snapshot_.width != width || hud_snapshot_.height != height ||
        hud_snapshot_.format != surface->format)) {
+    // A replacement cannot retain the preceding bands of this frame.
+    if (row) return;
     // Earlier frames may still read it; only on a resolution change.
     command_processor_.Fh1AwaitAllQueueOperations();
     DestroyHudSnapshot();
@@ -3634,17 +3644,25 @@ void Fh1NativeExecutor::MaybeSnapshotBeforeHud(const Fh1DrawInfo& draw) {
   Transition(hud_snapshot_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
              VK_ACCESS_TRANSFER_WRITE_BIT);
   command_processor_.SubmitBarriers(true);
-  VkImageCopy region = {};
-  region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-  region.dstSubresource = region.srcSubresource;
-  region.extent = {width, height, 1};
-  command_processor_.deferred_command_buffer().CmdVkCopyImage(
-      surface->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hud_snapshot_.image,
-      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
-  Count("hud_snapshot");
+  const VkImageSubresourceLayers layer = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  const VkOffset3D dest = {0, int32_t(row), 0};
+  const VkExtent3D extent = {width, end - row, 1};
+  auto& commands = command_processor_.deferred_command_buffer();
+  if (surface->samples == 1) {
+    commands.CmdVkCopyImage(surface->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            hud_snapshot_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VkImageCopy{layer, {}, layer, dest, extent});
+  } else {
+    commands.CmdVkResolveImage(surface->image, hud_snapshot_.image,
+                               VkImageResolve{layer, {}, layer, dest, extent});
+  }
+  hud_snapshot_rows_ = end;
+  hud_snapshot_taken_ = end == height;
+  if (hud_snapshot_taken_) Count("hud_snapshot");
 }
 
 VkImageView Fh1NativeExecutor::TakeHudSnapshot(uint32_t width, uint32_t height) {
+  hud_snapshot_height_ = height;
   const bool ready = hud_snapshot_ready_;
   hud_snapshot_ready_ = false;
   if (!ready || hud_snapshot_.view == VK_NULL_HANDLE || hud_snapshot_.width < width ||

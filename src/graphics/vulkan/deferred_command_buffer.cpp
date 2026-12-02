@@ -187,6 +187,11 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
                                rex::align(sizeof(ArgsVkCopyImage), alignof(VkImageCopy))));
       } break;
 
+      case Command::kVkResolveImage: {
+        const auto& args = *reinterpret_cast<const ArgsVkResolveImage*>(stream);
+        dfn.vkCmdResolveImage(command_buffer, args.src_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                              args.dst_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &args.region);
+      } break;
       case Command::kVkCopyImageToBuffer: {
         auto& args = *reinterpret_cast<const ArgsVkCopyImageToBuffer*>(stream);
         dfn.vkCmdCopyImageToBuffer(command_buffer, args.src_image, args.src_image_layout,

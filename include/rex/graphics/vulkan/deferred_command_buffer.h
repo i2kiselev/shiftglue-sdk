@@ -241,6 +241,12 @@ class DeferredCommandBuffer {
     CmdVkCopyImage(src_image, src_image_layout, dst_image, dst_image_layout, 1, &region);
   }
 
+  void CmdVkResolveImage(VkImage src_image, VkImage dst_image, const VkImageResolve& region) {
+    auto& args = *reinterpret_cast<ArgsVkResolveImage*>(
+        WriteCommand(Command::kVkResolveImage, sizeof(ArgsVkResolveImage)));
+    args = {src_image, dst_image, region};
+  }
+
   void CmdVkCopyImageToBuffer(VkImage src_image, VkImageLayout src_image_layout,
                               VkBuffer dst_buffer, const VkBufferImageCopy& region) {
     auto& args = *reinterpret_cast<ArgsVkCopyImageToBuffer*>(
@@ -456,6 +462,7 @@ class DeferredCommandBuffer {
     kVkCopyBuffer,
     kVkCopyBufferToImage,
     kVkCopyImage,
+    kVkResolveImage,
     kVkCopyImageToBuffer,
     kVkCopyQueryPoolResults,
     kVkDispatch,
@@ -598,6 +605,11 @@ class DeferredCommandBuffer {
     static_assert(alignof(VkImageCopy) <= alignof(uintmax_t));
   };
 
+  struct ArgsVkResolveImage {
+    VkImage src_image;
+    VkImage dst_image;
+    VkImageResolve region;
+  };
   struct ArgsVkCopyImageToBuffer {
     VkImage src_image;
     VkImageLayout src_image_layout;

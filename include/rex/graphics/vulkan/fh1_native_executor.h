@@ -139,7 +139,10 @@ class Fh1NativeExecutor {
   // present_hdr: before PrepareTargets, notes the scene's 2_10_10_10 target
   // and, at the first HUD draw over it (through its 2_10_10_10_AS_10_10_10_10
   // view), copies it, so the swap can tell the HUD from the scene.
-  void SetHudSnapshotEnabled(bool enabled) { hud_snapshot_enabled_ = enabled; }
+  void SetHudSnapshotEnabled(bool scene_post, bool temporal) {
+    hud_snapshot_enabled_ = scene_post || temporal;
+    hud_temporal_snapshot_ = temporal;
+  }
   // Whether the draw MaybeSnapshotBeforeHud last saw is the HUD: drawn into
   // the front buffer's 2_10_10_10_AS_10_10_10_10 view after the scene was
   // composited there this frame (menus over a game world included).
@@ -572,7 +575,12 @@ class Fh1NativeExecutor {
   // base this frame, whether this frame's copy was made, whether the frame
   // swapped next has one, and the copy (image, view, format, size, layout).
   bool hud_snapshot_enabled_ = false;
+  bool hud_temporal_snapshot_ = false;
+  uint32_t hud_snapshot_height_ = 0;
+  uint32_t hud_snapshot_rows_ = 0;
   uint32_t hud_scene_base_ = UINT32_MAX;
+  uint32_t hud_scene_first_row_ = 0;
+  uint32_t hud_scene_end_row_ = 0;
   bool hud_draw_ = false;
   bool hud_snapshot_taken_ = false;
   bool hud_snapshot_ready_ = false;
