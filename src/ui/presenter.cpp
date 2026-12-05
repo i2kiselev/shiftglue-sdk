@@ -7,6 +7,8 @@
  ******************************************************************************
  *
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+ * Portions copyright (c) 2026, Pinyon Shift contributors (BSD 3-Clause: see LICENSE).
+ * Copyright (c) 2026, i2kiselev (BSD 3-Clause: see LICENSE in the repository root).
  */
 
 #include <algorithm>
@@ -1130,11 +1132,11 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
           }
         }
 
-        // A single temporal upscaler dispatch can target the final clamped
-        // size directly, unlike the spatial multi-pass chain.
+        // Temporal providers cannot shrink either input axis. Mixed-axis scaling
+        // uses a larger intermediate target and leaves the downscale to the final pass.
         if (!temporal_supersample) {
-          ffx_last_size.first = output_width_clamped;
-          ffx_last_size.second = output_height_clamped;
+          ffx_last_size = TemporalUpscalerOutputSize(temporal_input_width, temporal_input_height,
+                                                    output_width_clamped, output_height_clamped);
         }
         assert_true(flow.effect_count < flow.effects.size());
         flow.effect_output_sizes[flow.effect_count] = ffx_last_size;
