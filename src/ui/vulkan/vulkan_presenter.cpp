@@ -2434,13 +2434,6 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
     // multiple threads can't paint the main target at the same time).
   }
 
-  const bool hudless_allowed = REXCVAR_GET(present_upscaler_hud) != "off";
-  const bool camera_allowed = REXCVAR_GET(present_upscaler_camera);
-  bool temporal_reads_guest_output = false;
-  bool temporal_guest_output_upscaled = false;
-  uint32_t temporal_input_width = 0, temporal_input_height = 0;
-  uint32_t temporal_output_width = 0;
-  VulkanUpscaler* temporal_upscaler = nullptr;
   SetPaintedGuestOutputRect(nullptr);
   if (guest_output_image) {
     VkExtent2D max_framebuffer_extent =
@@ -2667,18 +2660,42 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
         }
         // The flow puts a temporal upscale in an EASU slot; without a usable
         // provider, the slot stays FSR 1 EASU.
-        temporal_upscaler = GetTemporalUpscaler(guest_output_paint_config);
+        VulkanUpscaler* temporal_upscaler = GetTemporalUpscaler(guest_output_paint_config);
         // UP-1.2: the upscaler reads the guest output without the HUD when
         // the refresher wrote that copy, which it can only do for the guest
         // output itself (the temporal slot first in the flow).
         const std::string& hud_mode = REXCVAR_GET(present_upscaler_hud);
-        temporal_reads_guest_output =
+        const bool hudless_allowed = hud_mode != "off";
+        const bool temporal_reads_guest_output =
             temporal_upscaler && guest_output_flow.effect_count > 1 &&
             guest_output_flow.effects[0] == GuestOutputPaintEffect::kFsrEasu;
+        const bool camera_allowed = REXCVAR_GET(present_upscaler_camera);
+        hudless_guest_output_wanted_.store(hudless_allowed && temporal_reads_guest_output,
+                                           std::memory_order_relaxed);
+        guest_output_camera_wanted_.store(camera_allowed && temporal_reads_guest_output,
+                                          std::memory_order_relaxed);
+        // A Halton(2, 3) sequence of 8 samples per output pixel, the length
+        // FSR and DLSS recommend for the upscaling ratio.
+        uint32_t temporal_input_width = 0, temporal_input_height = 0;
         if (temporal_reads_guest_output) {
           guest_output_flow.GetEffectInputSize(0, temporal_input_width, temporal_input_height);
-          temporal_output_width = guest_output_flow.effect_output_sizes[0].first;
         }
+        const uint32_t temporal_output_width = guest_output_flow.effect_output_sizes[0].first;
+        uint32_t jitter_phases = 0;
+        if (camera_allowed && temporal_input_width && REXCVAR_GET(present_upscaler_jitter)) {
+          const float ratio = float(temporal_output_width) / float(temporal_input_width);
+          jitter_phases = std::max(1u, uint32_t(std::ceil(8.0f * ratio * ratio)));
+        }
+        guest_output_jitter_phases_.store(jitter_phases, std::memory_order_relaxed);
+        guest_output_plain_ground_motion_.store(
+            temporal_reads_guest_output && temporal_upscaler->WantsPlainGroundMotion(),
+            std::memory_order_relaxed);
+        SetTemporalUpscalerActive(temporal_reads_guest_output);
+        SetTemporalUpscalerMipBias(
+            temporal_input_width
+                ? TemporalUpscalerMipBias(temporal_input_width, temporal_output_width,
+                                          float(REXCVAR_GET(present_upscaler_mip_bias)))
+                : 0.0f);
         for (size_t i = 0; i < guest_output_flow.effect_count; ++i) {
           bool is_final_effect = i + 1 >= guest_output_flow.effect_count;
           GuestOutputPaintEffect effect = guest_output_flow.effects[i];
@@ -2732,7 +2749,6 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
                 temporal_upscale_.output_width == effect_rect_size.first &&
                 temporal_upscale_.output_height == effect_rect_size.second) {
               ++temporal_upscale_.repeat_count;
-              temporal_guest_output_upscaled = temporal_reads_guest_output && i == 0;
               continue;
             }
 
@@ -2762,7 +2778,6 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
                 use_camera ? &source : nullptr, use_camera ? &guest_output_camera : nullptr);
             paint_checkpoint(2);
             if (upscaled) {
-              temporal_guest_output_upscaled = temporal_reads_guest_output && i == 0;
               const std::string& view_mode = REXCVAR_GET(present_upscaler_view);
               const uint32_t debug_view =
                   !use_camera ? 0u : view_mode == "depth" ? 1u : view_mode == "motion" ? 2u : 0u;
@@ -3093,27 +3108,6 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
       }
     }
   }
-
-  // Depth and HUD-less copies must warm up before the first dispatch, but a
-  // spatial fallback must not keep the camera jittering or the temporal mip bias.
-  hudless_guest_output_wanted_.store(hudless_allowed && temporal_reads_guest_output,
-                                     std::memory_order_relaxed);
-  guest_output_camera_wanted_.store(camera_allowed && temporal_reads_guest_output,
-                                    std::memory_order_relaxed);
-  guest_output_jitter_phases_.store(
-      TemporalUpscalerJitterPhases(temporal_guest_output_upscaled && camera_allowed &&
-                                       REXCVAR_GET(present_upscaler_jitter),
-                                   temporal_input_width, temporal_output_width),
-      std::memory_order_relaxed);
-  guest_output_plain_ground_motion_.store(
-      temporal_guest_output_upscaled && temporal_upscaler->WantsPlainGroundMotion(),
-      std::memory_order_relaxed);
-  SetTemporalUpscalerActive(temporal_guest_output_upscaled);
-  SetTemporalUpscalerMipBias(
-      temporal_guest_output_upscaled
-          ? TemporalUpscalerMipBias(temporal_input_width, temporal_output_width,
-                                    float(REXCVAR_GET(present_upscaler_mip_bias)))
-          : 0.0f);
 
   // Release main target guest output image references that aren't needed
   // anymore (this is done after various potential guest-output-related main

@@ -59,22 +59,6 @@ void SetTemporalUpscalerActive(bool active) {
   temporal_upscaler_active.store(active, std::memory_order_relaxed);
 }
 
-std::pair<uint32_t, uint32_t> TemporalUpscalerOutputSize(uint32_t render_width,
-                                                       uint32_t render_height,
-                                                       uint32_t output_width,
-                                                       uint32_t output_height) {
-  return {std::max(render_width, output_width), std::max(render_height, output_height)};
-}
-
-uint32_t TemporalUpscalerJitterPhases(bool dispatched, uint32_t render_width,
-                                     uint32_t output_width) {
-  if (!dispatched || !render_width) {
-    return 0;
-  }
-  const float ratio = float(output_width) / float(render_width);
-  return std::max(1u, uint32_t(std::ceil(8.0f * ratio * ratio)));
-}
-
 float TemporalUpscalerMipBias(uint32_t render_width, uint32_t output_width, float offset) {
   return std::min(0.0f, std::log2(float(render_width) / float(output_width))) + offset;
 }

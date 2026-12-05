@@ -15,7 +15,6 @@
 
 #include <cstdint>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace rex {
@@ -75,12 +74,6 @@ void SetTemporalUpscalerActive(bool active);
 // size would (DLSS guide 3.5: log2(render / output) is its least negative bias; it recommends
 // a further -1, the offset's to try), never positive for a render larger than the output.
 float TemporalUpscalerMipBias(uint32_t render_width, uint32_t output_width, float offset);
-std::pair<uint32_t, uint32_t> TemporalUpscalerOutputSize(uint32_t render_width,
-                                                       uint32_t render_height,
-                                                       uint32_t output_width,
-                                                       uint32_t output_height);
-uint32_t TemporalUpscalerJitterPhases(bool dispatched, uint32_t render_width,
-                                     uint32_t output_width);
 // The bias of the presenter's last paint, 0 without a temporal upscale. Any thread.
 float GetTemporalUpscalerMipBias();
 // Whether a draw samples without that bias: alpha to coverage cut-outs from finer mips change

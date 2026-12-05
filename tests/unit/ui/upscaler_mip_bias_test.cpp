@@ -15,39 +15,6 @@
 using Catch::Approx;
 using rex::ui::TemporalUpscalerCutOutWithoutMipBias;
 using rex::ui::TemporalUpscalerMipBias;
-using rex::ui::TemporalUpscalerOutputSize;
-using rex::ui::TemporalUpscalerJitterPhases;
-
-TEST_CASE("A temporal upscale never shrinks either input axis", "[temporal_output]") {
-  CHECK(TemporalUpscalerOutputSize(1280, 720, 1920, 540) ==
-        std::pair<uint32_t, uint32_t>{1920, 720});
-  CHECK(TemporalUpscalerOutputSize(1280, 720, 960, 1080) ==
-        std::pair<uint32_t, uint32_t>{1280, 1080});
-  CHECK(TemporalUpscalerOutputSize(1280, 720, 960, 540) ==
-        std::pair<uint32_t, uint32_t>{1280, 720});
-}
-
-TEST_CASE("Native and larger temporal targets keep their size", "[temporal_output]") {
-  CHECK(TemporalUpscalerOutputSize(1280, 720, 1280, 720) ==
-        std::pair<uint32_t, uint32_t>{1280, 720});
-  CHECK(TemporalUpscalerOutputSize(1280, 720, 2520, 1080) ==
-        std::pair<uint32_t, uint32_t>{2520, 1080});
-  CHECK(TemporalUpscalerOutputSize(1280, 720, 1920, 720) ==
-        std::pair<uint32_t, uint32_t>{1920, 720});
-}
-
-TEST_CASE("Failed or pending temporal dispatches request no jitter", "[temporal_output]") {
-  CHECK(TemporalUpscalerJitterPhases(false, 1280, 1920) == 0);
-  CHECK(TemporalUpscalerJitterPhases(false, 1280, 2520) == 0);
-  CHECK(TemporalUpscalerJitterPhases(false, 1280, 1280) == 0);
-}
-
-TEST_CASE("Successful temporal dispatches retain the Halton sequence length", "[temporal_output]") {
-  CHECK(TemporalUpscalerJitterPhases(true, 1280, 1920) == 18);
-  CHECK(TemporalUpscalerJitterPhases(true, 1280, 1280) == 8);
-  CHECK(TemporalUpscalerJitterPhases(true, 1280, 2520) == 32);
-  CHECK(TemporalUpscalerJitterPhases(true, 0, 1920) == 0);
-}
 
 TEST_CASE("The mip bias picks the output size's mips", "[mip_bias]") {
   CHECK(TemporalUpscalerMipBias(1280, 2560, 0.0f) == Approx(-1.0f));

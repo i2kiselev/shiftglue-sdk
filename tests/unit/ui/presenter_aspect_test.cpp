@@ -11,6 +11,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <rex/ui/present_aspect.h>
+#include <rex/ui/presenter.h>
+#include <rex/ui/window.h>
+#include <rex/ui/windowed_app_context.h>
+#include <rex/cvar.h>
+
+#include <algorithm>
 
 using rex::ui::ResolvePresentAspect;
 
@@ -28,4 +34,165 @@ TEST_CASE("A source aspect replaces the guest's", "[presenter_aspect]") {
   CHECK(y == 10000);
   ResolvePresentAspect(16, 9, 32.0 / 9.0, x, y);
   CHECK(double(x) / double(y) == Catch::Approx(32.0 / 9.0).margin(1e-4));
+}
+
+namespace {
+class PaintFlowContext final : public rex::ui::WindowedAppContext {
+  void NotifyUILoopOfPendingFunctions() override {}
+  void PlatformQuitFromUIThread() override {}
+};
+
+class PaintFlowWindow final : public rex::ui::Window {
+ public:
+  explicit PaintFlowWindow(PaintFlowContext& context) : Window(context, "", 1, 1) {}
+  ~PaintFlowWindow() override { EnterDestructor(); }
+
+ private:
+  bool OpenImpl() override { return true; }
+  void RequestCloseImpl() override {}
+  std::unique_ptr<rex::ui::Surface> CreateSurfaceImpl(rex::ui::Surface::TypeFlags) override {
+    return nullptr;
+  }
+  void RequestPaintImpl() override {}
+};
+
+class PaintFlowSurface final : public rex::ui::Surface {
+ public:
+  PaintFlowSurface(uint32_t width, uint32_t height) : width_(width), height_(height) {}
+  TypeIndex GetType() const override { return kTypeIndex_Win32Hwnd; }
+
+ private:
+  bool GetSizeImpl(uint32_t& width, uint32_t& height) const override {
+    width = width_;
+    height = height_;
+    return true;
+  }
+  uint32_t width_, height_;
+};
+
+class PaintFlowPresenter final : public rex::ui::Presenter {
+ public:
+  using Presenter::GuestOutputPaintEffect;
+  using Presenter::GuestOutputPaintFlow;
+  using Presenter::GuestOutputProperties;
+  using Presenter::GetGuestOutputPaintFlow;
+
+  PaintFlowPresenter(PaintFlowWindow& window, PaintFlowSurface& surface) : Presenter(nullptr) {
+    SetWindowSurfaceFromUIThread(&window, &surface);
+  }
+  ~PaintFlowPresenter() override { SetWindowSurfaceFromUIThread(nullptr, nullptr); }
+  rex::ui::Surface::TypeFlags GetSupportedSurfaceTypes() const override {
+    return rex::ui::Surface::kTypeFlag_Win32Hwnd;
+  }
+  bool CaptureGuestOutput(rex::ui::RawImage&) override { return false; }
+
+ private:
+  SurfacePaintConnectResult ConnectOrReconnectPaintingToSurfaceFromUIThread(
+      rex::ui::Surface&, uint32_t, uint32_t, bool, bool& implicit_vsync) override {
+    implicit_vsync = false;
+    return SurfacePaintConnectResult::kSuccess;
+  }
+  void DisconnectPaintingFromSurfaceFromUIThreadImpl() override {}
+  bool RefreshGuestOutputImpl(uint32_t, uint32_t, uint32_t,
+                             std::function<bool(GuestOutputRefreshContext&)>, bool&) override {
+    return false;
+  }
+  PaintResult PaintAndPresentImpl(bool) override { return PaintResult::kNotPresented; }
+};
+
+using PaintConfig = rex::ui::Presenter::GuestOutputPaintConfig;
+using PaintEffect = PaintFlowPresenter::GuestOutputPaintEffect;
+
+PaintFlowPresenter::GuestOutputPaintFlow PaintFlow(
+    uint32_t input_width, uint32_t input_height, uint32_t output_width, uint32_t output_height,
+    PaintConfig::Effect effect = PaintConfig::Effect::kDlss,
+    PaintConfig::FsrQualityMode quality = PaintConfig::FsrQualityMode::kAuto,
+    bool supersample = false) {
+  struct RestoreFlags {
+    std::string aspect = rex::cvar::GetFlagByName("present_source_aspect");
+    std::string supersample = rex::cvar::GetFlagByName("present_upscaler_supersample_temp");
+    ~RestoreFlags() {
+      rex::cvar::SetFlagByName("present_source_aspect", aspect);
+      rex::cvar::SetFlagByName("present_upscaler_supersample_temp", supersample);
+    }
+  } restore;
+  REQUIRE(rex::cvar::SetFlagByName("present_source_aspect", "0"));
+  REQUIRE(rex::cvar::SetFlagByName("present_upscaler_supersample_temp", supersample ? "true" : "false"));
+  PaintFlowContext context;
+  PaintFlowWindow window(context);
+  PaintFlowSurface surface(output_width, output_height);
+  PaintFlowPresenter presenter(window, surface);
+  PaintFlowPresenter::GuestOutputProperties properties;
+  properties.frontbuffer_width = input_width;
+  properties.frontbuffer_height = input_height;
+  properties.display_aspect_ratio_x = output_width;
+  properties.display_aspect_ratio_y = output_height;
+  PaintConfig config;
+  config.SetEffect(effect);
+  config.SetFsrQualityMode(quality);
+  config.SetUpscalerSharpness(0.0f);
+  return presenter.GetGuestOutputPaintFlow(properties, output_width, output_height, 16384, 16384,
+                                           config);
+}
+
+bool HasEasuPass(const PaintFlowPresenter::GuestOutputPaintFlow& flow) {
+  return std::find(flow.effects.begin(), flow.effects.begin() + flow.effect_count,
+                   PaintEffect::kFsrEasu) != flow.effects.begin() + flow.effect_count;
+}
+}  // namespace
+
+TEST_CASE("Temporal scaling rejects a target smaller on either axis", "[temporal_flow]") {
+  for (const auto effect : {PaintConfig::Effect::kDlss, PaintConfig::Effect::kFsr2,
+                            PaintConfig::Effect::kFsr3, PaintConfig::Effect::kFsr4}) {
+    for (const auto size : {std::pair{1920u, 540u}, std::pair{960u, 1080u},
+                            std::pair{1920u, 719u}, std::pair{1279u, 1080u},
+                            std::pair{960u, 540u}}) {
+      CAPTURE(int(effect), size.first, size.second);
+      const auto flow = PaintFlow(1280, 720, size.first, size.second, effect);
+      CHECK_FALSE(HasEasuPass(flow));
+      REQUIRE(flow.effect_count > 0);
+      CHECK(flow.effects[0] == PaintEffect::kCasResample);
+      CHECK(flow.effect_output_sizes[flow.effect_count - 1] == size);
+    }
+  }
+  CHECK_FALSE(HasEasuPass(PaintFlow(2560, 1440, 3440, 1080)));
+}
+
+TEST_CASE("Temporal scaling keeps native AA and fitting upscales", "[temporal_flow]") {
+  for (const auto size : {std::pair{1280u, 720u}, std::pair{1920u, 720u},
+                          std::pair{1280u, 1080u}, std::pair{2520u, 1080u},
+                          std::pair{3840u, 2160u}}) {
+    CAPTURE(size.first, size.second);
+    const auto flow = PaintFlow(1280, 720, size.first, size.second);
+    REQUIRE(HasEasuPass(flow));
+    CHECK(flow.effects[0] == PaintEffect::kFsrEasu);
+    CHECK(flow.effect_output_sizes[0] == size);
+    CHECK(flow.effect_output_sizes[flow.effect_count - 1] == size);
+  }
+}
+
+TEST_CASE("Spatial FSR still handles mixed-axis scaling", "[temporal_flow]") {
+  const auto flow = PaintFlow(1280, 720, 1920, 540, PaintConfig::Effect::kFsr);
+  REQUIRE(HasEasuPass(flow));
+  CHECK(flow.effects[0] == PaintEffect::kFsrEasu);
+  CHECK(flow.effect_output_sizes[flow.effect_count - 1] == std::pair{1920u, 540u});
+}
+
+TEST_CASE("An explicit quality mode keeps its prepared temporal input", "[temporal_flow]") {
+  const auto flow = PaintFlow(1280, 720, 1920, 540, PaintConfig::Effect::kDlss,
+                              PaintConfig::FsrQualityMode::kQuality);
+  REQUIRE(flow.effect_count >= 3);
+  CHECK(flow.effects[0] == PaintEffect::kCasResample);
+  CHECK(flow.effect_output_sizes[0] == std::pair{1280u, 360u});
+  CHECK(flow.effects[1] == PaintEffect::kFsrEasu);
+  CHECK(flow.effect_output_sizes[1] == std::pair{1920u, 540u});
+}
+
+TEST_CASE("Explicit temporal supersampling remains at the input size", "[temporal_flow]") {
+  const auto flow = PaintFlow(1280, 720, 1920, 540, PaintConfig::Effect::kDlss,
+                              PaintConfig::FsrQualityMode::kAuto, true);
+  REQUIRE(HasEasuPass(flow));
+  CHECK(flow.effects[0] == PaintEffect::kFsrEasu);
+  CHECK(flow.effect_output_sizes[0] == std::pair{1280u, 720u});
+  CHECK(flow.effect_output_sizes[flow.effect_count - 1] == std::pair{1920u, 540u});
 }
