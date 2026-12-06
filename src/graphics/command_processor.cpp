@@ -90,8 +90,8 @@ REXCVAR_DEFINE_BOOL(gpu_record_thread, false, "GPU",
                     "(backends that support it; Vulkan)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(gpu_recorder_own_core, true, "GPU",
-                    "Windows: run the GPU recorder alone on one physical core and keep the "
-                    "process's other threads off it (fewer slow frames on CPUs with SMT)")
+                    "Run the GPU recorder alone on one physical core and keep the process's "
+                    "other threads off it (Windows: fewer slow frames on CPUs with SMT)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DECLARE(bool, latency_critical_thread_placement);
 REXCVAR_DEFINE_BOOL(gpu_record_elide_unchanged_registers, true, "GPU",
@@ -644,6 +644,8 @@ void CommandProcessor::RecordThreadMain() {
     } else {
       rex::thread::ReserveCoreForCurrentThread();
     }
+  } else {
+    REXGPU_INFO("GPU recorder: no core of its own: gpu_recorder_own_core is off");
   }
   // The thread's CPU time is a system call (GetThreadTimes cost 2 % of the
   // recorder when read around every batch), and it does not advance while the

@@ -7,6 +7,7 @@
  */
 
 #include <rex/platform.h>
+#include <rex/reserved_core.h>
 #include <rex/thread.h>
 
 static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only");
@@ -531,14 +532,130 @@ void install_signal_handler(SignalType type) {
 // TODO(dougvj)
 void EnableAffinityConfiguration() {}
 
-// The core topology is not read on POSIX yet; callers fall back to one
-// logical processor per guest hardware thread.
+// Guest threads are not mapped onto host cores on POSIX; callers fall back to one logical
+// processor per guest hardware thread.
 uint64_t GuestCpuAffinityMask(uint8_t) {
   return 0;
 }
 
+#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
+namespace {
+
+// One CPU of /sys/devices/system/cpu for SysfsCpuSets: its hyperthreads, its top-level
+// cache and its highest frequency. What cannot be read stays empty or 0.
+SysfsCpu ReadSysfsCpu(int cpu) {
+  const std::string root = "/sys/devices/system/cpu/cpu" + std::to_string(cpu);
+  SysfsCpu description;
+  description.logical = static_cast<uint8_t>(cpu);
+  description.thread_siblings = ReadFirstLine(root + "/topology/thread_siblings_list");
+  int highest_level = 0;
+  std::string highest;
+  for (int index = 0; index < 8; ++index) {
+    const std::string dir = root + "/cache/index" + std::to_string(index);
+    int level = 0;
+    if (!(std::stringstream(ReadFirstLine(dir + "/level")) >> level)) {
+      continue;
+    }
+    if (level > highest_level) {
+      highest_level = level;
+      highest = dir;
+    }
+  }
+  if (!highest.empty()) {
+    description.cache_shared = ReadFirstLine(highest + "/shared_cpu_list");
+    description.cache_size = ReadFirstLine(highest + "/size");
+  }
+  std::ifstream frequency(root + "/cpufreq/cpuinfo_max_freq");
+  frequency >> description.max_freq_khz;
+  return description;
+}
+
+}  // namespace
+#endif
+
 bool ReserveCoreForCurrentThread() {
+#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID
+  {
+    // A linux_thread_cores layout places the threads its own way, and its sweep would put
+    // them back every 5 s.
+    std::lock_guard lock(android_thread_cores_mutex_);
+    const std::string value = REXCVAR_GET(linux_thread_cores);
+    if (android_thread_cores_rules_.value != value) {
+      android_thread_cores_rules_ = ParseThreadCoreRules(value);
+    }
+    if (!android_thread_cores_rules_.entries.empty() || android_thread_cores_rules_.others) {
+      REXSYS_INFO("GPU recorder: no core of its own: linux_thread_cores places the threads");
+      return false;
+    }
+  }
+
+  cpu_set_t allowed_set;
+  if (sched_getaffinity(0, sizeof(allowed_set), &allowed_set) != 0) {
+    REXSYS_WARN("GPU recorder: no core of its own: sched_getaffinity failed ({})", errno);
+    return false;
+  }
+  std::vector<SysfsCpu> cpus;
+  uint64_t allowed_mask = 0;
+  for (int cpu = 0; cpu < 64; ++cpu) {
+    if (!CPU_ISSET(cpu, &allowed_set)) continue;
+    allowed_mask |= uint64_t(1) << cpu;
+    cpus.push_back(ReadSysfsCpu(cpu));
+  }
+  const CoreChoice choice = ChooseReservedCore(SysfsCpuSets(cpus), 0, allowed_mask);
+  if (!choice.reserved) {
+    REXSYS_INFO("GPU recorder: no core of its own: {}", choice.skip_reason);
+    return false;
+  }
+  uint64_t own_mask = allowed_mask;
+  for (uint32_t other : choice.others) own_mask &= ~(uint64_t(1) << other);
+
+  // Linux has no CPU sets and no default for a process: the core is taken out of each
+  // thread's own mask. A thread that could then run nowhere keeps its mask, and shares.
+  const cpu_set_t own = MaskToSet(own_mask);
+  const pid_t self = gettid();
+  std::vector<std::pair<pid_t, cpu_set_t>> moved;
+  size_t kept = 0, failed = 0;
+  DIR* tasks = opendir("/proc/self/task");
+  if (tasks) {
+    while (const dirent* entry = readdir(tasks)) {
+      const pid_t tid = pid_t(std::atoi(entry->d_name));
+      if (tid <= 0 || tid == self) continue;
+      cpu_set_t current;
+      if (sched_getaffinity(tid, sizeof(current), &current) != 0) continue;
+      cpu_set_t next = current;
+      for (int cpu = 0; cpu < 64; ++cpu) {
+        if (own_mask >> cpu & 1) CPU_CLR(cpu, &next);
+      }
+      if (CPU_EQUAL(&current, &next)) continue;
+      if (CPU_COUNT(&next) == 0) {
+        ++kept;
+        continue;
+      }
+      if (sched_setaffinity(tid, sizeof(next), &next) == 0) {
+        moved.emplace_back(tid, current);
+      } else {
+        ++failed;
+      }
+    }
+    closedir(tasks);
+  }
+  if (sched_setaffinity(0, sizeof(own), &own) != 0) {
+    const int error = errno;
+    for (const auto& [tid, mask] : moved) sched_setaffinity(tid, sizeof(mask), &mask);
+    REXSYS_WARN("GPU recorder: no core of its own: sched_setaffinity failed ({})", error);
+    return false;
+  }
+  REXSYS_INFO("GPU recorder: own core {} (cpus {:#x}, efficiency class {}, cache {}, L3 {} MB), "
+              "{} threads kept off it",
+              choice.core, own_mask, choice.efficiency, choice.cache,
+              choice.l3_bytes / (1024 * 1024), moved.size());
+  if (kept || failed) {
+    REXSYS_INFO("GPU recorder: {} threads still allowed on the core, {} not moved", kept, failed);
+  }
+  return true;
+#else
   return false;
+#endif
 }
 
 #if !defined(__APPLE__)
