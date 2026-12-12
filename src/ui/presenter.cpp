@@ -532,7 +532,7 @@ void Presenter::PaintFromUIThread(bool force_paint) {
 bool Presenter::RefreshGuestOutput(
     uint32_t frontbuffer_width, uint32_t frontbuffer_height, uint32_t display_aspect_ratio_x,
     uint32_t display_aspect_ratio_y,
-    std::function<bool(GuestOutputRefreshContext& context)> refresher) {
+    std::function<bool(GuestOutputRefreshContext& context)> refresher, double source_aspect) {
   GuestOutputProperties& writable_properties =
       guest_output_properties_[guest_output_mailbox_writable_];
   writable_properties.frontbuffer_width = frontbuffer_width;
@@ -543,6 +543,9 @@ bool Presenter::RefreshGuestOutput(
   bool is_active = writable_properties.IsActive();
   const uint32_t mailbox_index = guest_output_mailbox_writable_;
   if (is_active) {
+    ResolvePresentAspect(display_aspect_ratio_x, display_aspect_ratio_y, source_aspect,
+                         writable_properties.display_aspect_ratio_x,
+                         writable_properties.display_aspect_ratio_y);
     if (!RefreshGuestOutputImpl(mailbox_index, frontbuffer_width, frontbuffer_height, refresher,
                                 writable_properties.is_8bpc)) {
       // If failed to refresh, don't send the currently writable image to the
@@ -923,9 +926,8 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
   // Final output location and dimensions.
   // All host location calculations are DPI-independent, conceptually depending
   // only on the aspect ratios, not the absolute values.
-  uint32_t aspect_x, aspect_y;
-  ResolvePresentAspect(properties.display_aspect_ratio_x, properties.display_aspect_ratio_y,
-                       REXCVAR_GET(present_source_aspect), aspect_x, aspect_y);
+  const uint32_t aspect_x = properties.display_aspect_ratio_x;
+  const uint32_t aspect_y = properties.display_aspect_ratio_y;
   uint32_t output_width, output_height;
   if (uint64_t(surface_width_in_paint_connection_) * aspect_y >
       uint64_t(surface_height_in_paint_connection_) * aspect_x) {

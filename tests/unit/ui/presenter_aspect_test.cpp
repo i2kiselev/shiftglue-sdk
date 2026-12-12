@@ -72,6 +72,7 @@ class PaintFlowSurface final : public rex::ui::Surface {
 
 class PaintFlowPresenter final : public rex::ui::Presenter {
  public:
+  using Presenter::ConsumeGuestOutput;
   using Presenter::GuestOutputPaintEffect;
   using Presenter::GuestOutputPaintFlow;
   using Presenter::GuestOutputProperties;
@@ -94,8 +95,11 @@ class PaintFlowPresenter final : public rex::ui::Presenter {
   }
   void DisconnectPaintingFromSurfaceFromUIThreadImpl() override {}
   bool RefreshGuestOutputImpl(uint32_t, uint32_t, uint32_t,
-                             std::function<bool(GuestOutputRefreshContext&)>, bool&) override {
-    return false;
+                             std::function<bool(GuestOutputRefreshContext&)> refresh, bool& bpc) override {
+    struct Context : GuestOutputRefreshContext {
+      explicit Context(bool& bpc) : GuestOutputRefreshContext(bpc) {}
+    } context(bpc);
+    return refresh(context);
   }
   PaintResult PaintAndPresentImpl(bool) override { return PaintResult::kNotPresented; }
 };
@@ -140,6 +144,40 @@ bool HasEasuPass(const PaintFlowPresenter::GuestOutputPaintFlow& flow) {
                    PaintEffect::kFsrEasu) != flow.effects.begin() + flow.effect_count;
 }
 }  // namespace
+
+TEST_CASE("Repainting a queued image keeps its source aspect", "[presenter_aspect]") {
+  struct Restore {
+    std::string aspect = rex::cvar::GetFlagByName("present_source_aspect");
+    ~Restore() { rex::cvar::SetFlagByName("present_source_aspect", aspect); }
+  } restore;
+  PaintFlowContext context;
+  PaintFlowWindow window(context);
+  PaintFlowSurface surface(1280, 800);
+  PaintFlowPresenter presenter(window, surface);
+  auto paint_y = [&]() {
+    uint32_t index;
+    PaintFlowPresenter::GuestOutputProperties properties;
+    auto lock = presenter.ConsumeGuestOutput(index, &properties, nullptr);
+    return presenter.GetGuestOutputPaintFlow(properties, 1280, 800, 16384, 16384, {}).output_y;
+  };
+  REQUIRE(rex::cvar::SetFlagByName("present_source_aspect", "0"));
+  REQUIRE(presenter.RefreshGuestOutput(1280, 720, 16, 9, [](auto&) { return true; }));
+  CHECK(paint_y() == 40);
+  REQUIRE(rex::cvar::SetFlagByName("present_source_aspect", "1.6"));
+  CHECK(paint_y() == 40);
+  REQUIRE(presenter.RefreshGuestOutput(1280, 720, 16, 9, [](auto&) { return true; }, 0.0));
+  CHECK(paint_y() == 40);
+  REQUIRE(presenter.RefreshGuestOutput(1280, 720, 16, 9, [](auto&) { return true; }));
+  CHECK(paint_y() == 0);
+  REQUIRE(rex::cvar::SetFlagByName("present_source_aspect", "0"));
+  CHECK(paint_y() == 0);
+  REQUIRE(presenter.RefreshGuestOutput(1280, 720, 16, 9, [](auto&) { return true; }, 1.6));
+  CHECK(paint_y() == 0);
+  REQUIRE(presenter.RefreshGuestOutput(1280, 720, 16, 9, [](auto&) { return true; }, 21.0 / 9.0));
+  CHECK(paint_y() == 125);
+  REQUIRE(presenter.RefreshGuestOutput(1280, 720, 16, 9, [](auto&) { return true; }));
+  CHECK(paint_y() == 40);
+}
 
 TEST_CASE("Temporal scaling rejects a target smaller on either axis", "[temporal_flow]") {
   for (const auto effect : {PaintConfig::Effect::kDlss, PaintConfig::Effect::kFsr2,

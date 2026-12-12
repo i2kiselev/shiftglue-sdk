@@ -7,6 +7,8 @@
  ******************************************************************************
  *
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+ * Portions copyright (c) 2026, Pinyon Shift contributors (BSD 3-Clause: see LICENSE).
+ * Copyright (c) 2026, i2kiselev (BSD 3-Clause: see LICENSE in the repository root).
  */
 
 #include <algorithm>
@@ -5287,7 +5289,8 @@ void VulkanCommandProcessor::IssueSwapImpl(uint32_t frontbuffer_ptr, uint32_t fr
         }
         ++presented_output_frames_;
         return true;
-      });
+      },
+      frame_open_ ? frame_source_aspect_ : REXCVAR_GET(present_source_aspect));
 
   // End the frame even if did not present for any reason (the image refresher
   // was not called), to prevent leaking per-frame resources.
@@ -9189,6 +9192,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     BeginFrameGpuTiming();
     if (fh1_native_executor_) fh1_native_executor_->GpuFrameOpened();
 
+    // A menu change can set the next aspect while the outgoing frame waits for its swap.
+    frame_source_aspect_ = REXCVAR_GET(present_source_aspect);
     frame_open_ = true;
     frame_used_async_placeholder_pipeline_ = false;
 

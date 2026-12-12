@@ -8,6 +8,8 @@
  ******************************************************************************
  *
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+ * Portions copyright (c) 2026, Pinyon Shift contributors (BSD 3-Clause: see LICENSE).
+ * Copyright (c) 2026, i2kiselev (BSD 3-Clause: see LICENSE in the repository root).
  */
 
 #include <algorithm>
@@ -395,7 +397,8 @@ class Presenter {
   // primitives required by the GuestOutputRefreshContext implementation.
   bool RefreshGuestOutput(uint32_t frontbuffer_width, uint32_t frontbuffer_height,
                           uint32_t display_aspect_ratio_x, uint32_t display_aspect_ratio_y,
-                          std::function<bool(GuestOutputRefreshContext& context)> refresher);
+                          std::function<bool(GuestOutputRefreshContext& context)> refresher,
+                          double source_aspect = REXCVAR_GET(present_source_aspect));
   // For a refresher whose GPU work is submitted later on another thread: when
   // set, the step of a refresh that follows the refresher (making the image
   // the next to present, and painting it) is handed to the deferrer instead
