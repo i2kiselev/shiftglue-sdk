@@ -336,6 +336,10 @@ inline bool GetHudControlViewportX(const RegisterFile& regs, float& left, float&
   return true;
 }
 
+inline bool IsFm4ManufacturerCarouselViewport(float left, float right, uint32_t pitch) {
+  return pitch == 1280 && left == 115.0f && right == 1279.0f;
+}
+
 // fh1_hud_squeeze_y: the y span of the control viewport GetHudControlViewportX found, in guest
 // pixels (a flipped viewport gives the same span).
 inline bool GetHudControlViewportY(const RegisterFile& regs, float& top, float& bottom) {
@@ -350,6 +354,10 @@ inline bool GetHudControlViewportY(const RegisterFile& regs, float& top, float& 
   if (regs.Get<reg::PA_SU_SC_MODE_CNTL>().vtx_window_offset_enable) {
     centre += float(regs.Get<reg::PA_SC_WINDOW_OFFSET>().window_y_offset);
   }
+  // The full-height picker clips only in X. Its Y scissor divides MSAA tiles, and
+  // squeezing those boundaries separately leaves gaps between adjacent tiles.
+  if (half == 360.0f && IsFm4ManufacturerCarouselViewport(
+          left, right, regs.Get<reg::RB_SURFACE_INFO>().surface_pitch)) return false;
   top = centre - half;
   bottom = centre + half;
   return true;
@@ -375,10 +383,6 @@ inline void SqueezeHudControlScissor(Scissor& scissor, int axis, float viewport_
 inline void SqueezeHudControlScissorX(Scissor& scissor, float viewport_left, float viewport_right,
                                       double squeeze) {
   SqueezeHudControlScissor(scissor, 0, viewport_left, viewport_right, squeeze);
-}
-
-inline bool IsFm4ManufacturerCarouselViewport(float left, float right, uint32_t pitch) {
-  return pitch == 1280 && left == 115.0f && right == 1279.0f;
 }
 
 inline void ReframeFm4ManufacturerCarouselViewportX(ViewportInfo& viewport, uint32_t resolution_scale,

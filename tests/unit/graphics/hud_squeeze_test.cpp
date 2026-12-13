@@ -166,6 +166,18 @@ TEST_CASE("A HUD control's scissor squeezes about its viewport vertically", "[hu
   CHECK(scissor.extent[0] == 100);
 }
 
+TEST_CASE("FM4 picker tiles retain their shared vertical boundaries", "[hud_squeeze]") {
+  for (const float top : {0.f, -256.f, -512.f}) {
+    RegisterFile regs = ControlY(top, 720);
+    regs.values[XE_GPU_REG_PA_CL_VPORT_XSCALE] = std::bit_cast<uint32_t>(582.f);
+    regs.values[XE_GPU_REG_PA_CL_VPORT_XOFFSET] = std::bit_cast<uint32_t>(697.f);
+    float begin, end;
+    CHECK_FALSE(draw_util::GetHudControlViewportY(regs, begin, end));
+    regs.values[XE_GPU_REG_PA_CL_VPORT_YSCALE] = std::bit_cast<uint32_t>(100.f);
+    CHECK(draw_util::GetHudControlViewportY(regs, begin, end));
+  }
+}
+
 TEST_CASE("A flipped viewport has the same y span", "[hud_squeeze]") {
   float top = 0, bottom = 0;
   REQUIRE(draw_util::GetHudControlViewportY(ControlY(100, -200), top, bottom));
